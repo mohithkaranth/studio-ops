@@ -1,3 +1,4 @@
+import {compilePredicate} from "./filter-predicate";
 import {CUSTOMER_IDENTITY_SQL} from '@/lib/customer-identity';
 import { sql } from "@/lib/db";
 import { semanticModel, type DateBasis } from "./semantic-model";
@@ -53,7 +54,7 @@ export function buildRowSummaryQuery(query: SemanticQuery): BuiltQuery {
   return runUnsafe(`SELECT COUNT(*) AS total_count, COALESCE(SUM(ROUND(COALESCE(credit, 0)*100)),0)/100 AS total_credit, COALESCE(SUM(ROUND(COALESCE(debit, 0)*100)),0)/100 AS total_debit, COALESCE(SUM(ROUND(COALESCE(credit, 0)*100)),0)/100 - COALESCE(SUM(ROUND(COALESCE(debit, 0)*100)),0)/100 AS net_movement FROM ${semanticModel.bank.table}${whereSql(parts.where)}`, parts.params);
 }
 
-function buildWhere(query: SemanticQuery): SqlParts {
+export function buildWhere(query: SemanticQuery): SqlParts {
   const where: string[] = [];
   const params: (string | number)[] = [];
   const dateBasis = selectedDateBasis(query);
@@ -91,6 +92,7 @@ function buildWhere(query: SemanticQuery): SqlParts {
       if (clientWhere) where.push(clientWhere);
     }
   }
+  if (query.predicate) where.push(compilePredicate(query.domain,query.predicate,params).sql);
   return { where, params };
 }
 function buildAcuityClientWhere(searchText: string | null | undefined, params: (string | number)[]): string | null {
@@ -121,7 +123,7 @@ function datePlaceholder(domain: SemanticQuery["domain"], paramIndex: number): s
 
 function whereSql(where: string[]) { return where.length ? ` WHERE ${where.join(" AND ")}` : ""; }
 
-function defaultMetricFilters(query: SemanticQuery): string[] {
+export function defaultMetricFilters(query: SemanticQuery): string[] {
   const model = semanticModel[query.domain];
   if (query.domain === "bank" && (query.metrics.includes("net_movement") || (query.metrics.includes("bank_credits") && query.metrics.includes("bank_debits")))) return [];
   return [...new Set(query.metrics.map((metric) => model.metrics[metric].defaultFilter).filter((filter): filter is string => Boolean(filter)))];
