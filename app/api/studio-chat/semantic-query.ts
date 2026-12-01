@@ -14,6 +14,8 @@ export type ClarificationRequest = {
   options?: string[];
 };
 
+export type DateFilter = DateRange & { field: NonNullable<NonNullable<SemanticQuery["filters"]>["dateBasis"]> };
+
 export type SemanticQuery = {
   domain: Domain;
   metrics: string[];
@@ -25,6 +27,8 @@ export type SemanticQuery = {
     dateBasis?: "transaction_date" | "value_date" | "appointment_datetime" | "created_datetime" | null;
   };
   dateRange?: DateRange | null;
+  /** Independent inclusive-start/exclusive-end date predicates, combined with AND. */
+  dateFilters?: DateFilter[];
   resultMode: ResultMode;
   rowLimit?: number;
   orderBy?: { field: string; direction: "asc" | "desc" } | null;
