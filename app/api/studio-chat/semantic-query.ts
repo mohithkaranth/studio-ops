@@ -1,3 +1,5 @@
+import type {FilterNode} from "./filter-predicate";
+
 export type Domain = "bank" | "acuity";
 
 export type ResultMode = "aggregate_only" | "rows_only" | "aggregate_with_rows";
@@ -29,6 +31,7 @@ export type SemanticQuery = {
   dateRange?: DateRange | null;
   /** Independent inclusive-start/exclusive-end date predicates, combined with AND. */
   dateFilters?: DateFilter[];
+  predicate?: FilterNode;
   resultMode: ResultMode;
   rowLimit?: number;
   orderBy?: { field: string; direction: "asc" | "desc" } | null;
