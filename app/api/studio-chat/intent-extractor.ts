@@ -1,3 +1,4 @@
+import {filterInstructions} from "./filter-predicate";
 import type { SemanticQueryPayload } from "./semantic-query";
 
 const MODEL = process.env.OPENAI_MODEL || "gpt-6.1-terra";
@@ -35,7 +36,7 @@ function extractResponseText(data: unknown): string | null {
   return null;
 }
 
-const SYSTEM_PROMPT = `You extract a Studio Ops SemanticQueryPayload as JSON only. Never write SQL.
+const SYSTEM_PROMPT = `For questions requiring specific field conditions beyond ordinary date ranges and named-customer searches, set predicate to a nested tree: {field,op,value}, {and:[nodes]}, {or:[nodes]}, or {not:node}. Allowed fields and types: ${filterInstructions}. Operators: eq/ne for scalar types; contains/starts_with for text; gt/gte/lt/lte/between for numeric and date; is_null/not_null without value. Between takes two inclusive endpoints. Use YYYY-MM-DD Singapore calendar dates, numbers as numbers and booleans as booleans. Use predicate for the entire Boolean expression if it involves OR/NOT across dates and other fields; do not duplicate it in dateRange/dateFilters/searchText. When predicate contains all date conditions set dateRange:null. Keep normal simple reports on the existing path, omit predicate entirely when unnecessary. For multi-condition reports preserve all conditions, grouping, metrics and result mode. Never use cancellation filters; normal metrics exclude cancelled bookings.\nYou extract a Studio Ops SemanticQueryPayload as JSON only. Never write SQL.
 Return either a single SemanticQuery or a ComparisonQuery.
 
 Single SemanticQuery shape: {"domain":"bank|acuity","metrics":[string],"dimensions":[string],"filters":{"searchText":string|null,"transactionType":"credit|debit|both|null","dateBasis":"transaction_date|value_date|appointment_datetime|created_datetime|null"},"dateRange":{"startDate":"YYYY-MM-DD","endDateExclusive":"YYYY-MM-DD","label":string}|null,"resultMode":"aggregate_only|rows_only|aggregate_with_rows","rowLimit":number,"clarification":{"needed":boolean,"question":string,"options":[string]}}.
