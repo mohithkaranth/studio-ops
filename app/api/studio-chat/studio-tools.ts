@@ -19,7 +19,10 @@ import type {ReportTable} from '@/lib/studio-chat-table';
 import {isComparisonQuery} from './semantic-query';
 
 export type EvidenceLink = { label: string; href: string };
-export type ToolResult = { data: unknown; sources: EvidenceLink[] };
+export type EvidenceCoverage = { label: string; total: number; included: number };
+export type ToolResult = { data: unknown; sources: EvidenceLink[]; exportSources?: EvidenceLink[]; evidenceCoverage?: EvidenceCoverage };
+const MAX_EXPORT_RECORDS = 5000;
+const MODEL_RECORD_LIMIT = 100;
 type Args = Record<string, unknown>;
 const nullableString = { type: ['string', 'null'] };
 function tool(name: string, description: string, properties: Record<string, unknown>) {
@@ -177,9 +180,11 @@ export async function runStudioTool(name: string, args: Args): Promise<ToolResul
           and (${searchFilter})
         order by ${sourceKey},t.id
       ) select count(*)::int as count, coalesce(sum(cents),0)::text as "totalCents",
-        coalesce((select jsonb_agg(r) from (select * from matched order by date,id limit 100) r),'[]'::jsonb) as records from matched`;
+        coalesce((select jsonb_agg(r) from (select * from matched order by date,id limit ${MAX_EXPORT_RECORDS}) r),'[]'::jsonb) as records from matched`;
     const data = result[0];
-    return { data: { ...data, transactionType: incoming ? 'credit' : 'debit', totalCents: Number(data.totalCents), records: data.records.map(row=>({ ...row, status: !incoming ? 'Outgoing bank debit' : ignoredBankCredit(row.description) ? 'Ignored for reconciliation' : row.matched ? 'PayNow matched (accounted for)' : row.allocated_cents ? 'Saved allocation' : 'Unaccounted', href: `/bank-statements?uploadId=${row.upload_id}#payment-${row.id}` })) }, sources: data.records.map(row=>({label:`${row.date} · ${incoming ? 'Credit' : 'Debit'} SGD ${(row.cents/100).toFixed(2)} · ${row.description}`,href:`/bank-statements?uploadId=${row.upload_id}#payment-${row.id}`})) };
+    const records=data.records.map(row=>({ ...row, status: !incoming ? 'Outgoing bank debit' : ignoredBankCredit(row.description) ? 'Ignored for reconciliation' : row.matched ? 'PayNow matched (accounted for)' : row.allocated_cents ? 'Saved allocation' : 'Unaccounted', href: `/bank-statements?uploadId=${row.upload_id}#payment-${row.id}` }));
+    const exportSources=records.map(row=>({label:`${row.date} · ${incoming ? 'Credit' : 'Debit'} SGD ${(row.cents/100).toFixed(2)} · ${row.description}`,href:row.href}));
+    return {data:{...data,transactionType:incoming?'credit':'debit',totalCents:Number(data.totalCents),records:records.slice(0,MODEL_RECORD_LIMIT)},sources:exportSources.slice(0,MODEL_RECORD_LIMIT),exportSources,evidenceCoverage:{label:incoming?'Matching bank credits':'Matching bank debits',total:data.count,included:exportSources.length}};
   }
   if (name === 'find_acuity_bookings') {
     const { start, end } = range(args);
@@ -197,9 +202,12 @@ export async function runStudioTool(name: string, args: Args): Promise<ToolResul
           and (${nameSearch}::text is null or ${sql.unsafe(CUSTOMER_IDENTITY_SQL)} in (select ${sql.unsafe(CUSTOMER_IDENTITY_SQL)} from acuity_appointments where concat_ws(' ',client_first_name,client_last_name,client_email) ilike ${nameSearch})))
 
       select count(*)::int as count, coalesce(sum(round(price*100)),0)::text as "totalCents", count(*) filter(where price is null)::int as "missingPrices",
-        coalesce((select jsonb_agg(r) from (select * from bookings order by appointment_datetime,id limit 100) r),'[]'::jsonb) as records from bookings`;
+        coalesce((select jsonb_agg(r) from (select * from bookings order by appointment_datetime,id limit ${MAX_EXPORT_RECORDS}) r),'[]'::jsonb) as records from bookings`;
     const data = result[0];
-    return { data: {...data,scope:nameSearch?'All matching customer records; individual booking emails identify each record':'Resolved customer',totalCents:Number(data.totalCents),records:data.records.map(row=>({...row,href:`/acuity/appointments/${row.id}`}))},sources:data.records.map(row=>({label:`${row.client} · ${String(row.appointment_datetime).slice(0,10)} · ${row.appointment_type_name}`,href:`/acuity/appointments/${row.id}`})) };
+    const records=data.records.map(row=>({...row,href:`/acuity/appointments/${row.id}`}));
+    const day=(value:unknown)=>value?new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Singapore',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(String(value))):'Unknown';
+    const exportSources=data.records.map(row=>({label:`${row.client} · Session ${day(row.appointment_datetime)} · Booked ${day(row.created_datetime)} · ${row.appointment_type_name} · ${row.price==null?'Cost unavailable':`SGD ${Number(row.price).toFixed(2)}`}`,href:`/acuity/appointments/${row.id}`}));
+    return {data:{...data,scope:nameSearch?'All matching customer records; individual booking emails identify each record':'Resolved customer',totalCents:Number(data.totalCents),records:records.slice(0,MODEL_RECORD_LIMIT)},sources:exportSources.slice(0,MODEL_RECORD_LIMIT),exportSources,evidenceCoverage:{label:'Matching appointments',total:data.count,included:exportSources.length}};
   }
   if (name === 'get_booking_details') {
     const id = String(args.appointmentId);
