@@ -1,7 +1,7 @@
 import {PDFDocument,PDFName,PDFString,rgb,type PDFPage,type PDFFont} from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import {reportCell,validReportTable,type ReportTable} from './studio-chat-table';
-export type PdfChatMessage={role:'user'|'assistant';content:string;sources?:{label:string;href:string}[];exportSources?:{label:string;href:string}[];evidenceCoverage?:{label:string;total:number;included:number}[];table?:ReportTable};
+export type PdfChatMessage={role:'user'|'assistant';content:string;sources?:{label:string;href:string}[];exportSources?:{label:string;href:string}[];evidenceCoverage?:{label:string;total:number;included:number}[];audit?:{source:string;metrics:string[];filters:string[];grouping:string[];returnedRows?:number;matchingRows?:number;limit?:number}[];table?:ReportTable};
 export type PdfExport={mode:'report'|'conversation';messages:PdfChatMessage[];origin:string;question?:string;exportedAt?:Date};
 
 function clean(text:string) {return text.replace(/[\u2010-\u2015\u2212]/g,'-').replace(/\r\n?/g,'\n').replace(/\t/g,'    ').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g,'');}
@@ -117,6 +117,7 @@ export async function createStudioChatPdf(options:PdfExport,fontBytes:Uint8Array
     section(options.mode==='report'?'Report':message.role==='user'?`Question ${questionNumber}`:'Studio Chat');
     paragraph(message.content);
     if(validReportTable(message.table)) table(message.table);
+    if(message.audit?.length){section('How this was calculated');for(const item of message.audit){paragraph('Source: '+item.source);paragraph('Metrics: '+item.metrics.join(', '));paragraph('Filters: '+(item.filters.join('; ')||'None'));paragraph('Grouping: '+(item.grouping.join(', ')||'None'));if(item.matchingRows!==undefined)paragraph('Matching records: '+item.matchingRows);if(item.returnedRows!==undefined)paragraph('Result rows: '+item.returnedRows);if(item.limit)paragraph('Query row limit: '+item.limit);}}
     const sources=(message.exportSources??message.sources??[]).map(source=>({...source,url:recordUrl(source.href,options.origin)})).filter(source=>source.url);
     if(sources.length) {
       const sourceHeight=(source:typeof sources[number])=>wrapPdfText(printable(source.label),font,9,bodyWidth).length*13.5+wrapPdfText(source.url!,font,8,bodyWidth).length*12+5;
