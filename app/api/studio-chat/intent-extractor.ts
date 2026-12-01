@@ -11,7 +11,7 @@ export async function extractSemanticQuery(question: string): Promise<SemanticQu
     signal: AbortSignal.timeout(45000),
     body: JSON.stringify({
       model: MODEL,
-      input: [{ role: "system", content: SYSTEM_PROMPT }, { role: "user", content: question }],
+      input: [{ role: "system", content: SYSTEM_PROMPT + "\nCurrent Singapore date: " + new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Singapore",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date()) }, { role: "user", content: question }],
       text: { format: { type: "json_object" } },
     }),
   });
@@ -57,4 +57,4 @@ Result mode for single queries: how much, total, sum, summary, overall, amount =
 
 Ambiguity: unsourced "revenue" in a single-domain-looking question should clarify: bank revenue, Acity booking value, both. If both bank and Acuity are explicitly mentioned, do not clarify just because there are multiple domains; return a ComparisonQuery. Clarify only when the metric itself is unclear.
 Examples: "show revenue for May 2026" => clarification. "show bank and acuity revenue for May 2026 side by side" => comparison with bank_credits and booking_value. "compare bank credits and booking count for 2026" => comparison with bank_credits and booking_count. "show bank debits and booking count by month for 2026" => comparison with month on both children.
-Dates: You may return dateRange, but the server date parser will override/repair.`;
+Dates: For ordinary single-date reports use dateRange; the server date parser may override it. For multiple independent date constraints, return dateFilters: an array of {"field":"transaction_date|value_date|appointment_datetime|created_datetime","startDate":"YYYY-MM-DD","endDateExclusive":"YYYY-MM-DD"}, with ALL requested constraints, and dateRange:null. All dateFilters are ANDed; do not use a comparison query merely because two date fields are constrained. Resolve explicit day ranges inclusively by using the following day as endDateExclusive. For dates without a year use the current Singapore year unless the resolved question supplies another. Set filters.dateBasis only for grouping and sorting; do not use it to discard independent filters. Booking made/created date maps to created_datetime; session/appointment date maps to appointment_datetime. Example: count bookings made in October 2026 for appointments in November 2026 => one Acuity booking_count aggregate with dateFilters for created_datetime October 1–November 1 exclusive AND appointment_datetime November 1–December 1 exclusive. Keep distinct periods and existing named filters. Do not clarify solely because several date fields are requested.`;
