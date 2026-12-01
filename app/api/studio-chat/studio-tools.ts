@@ -46,7 +46,7 @@ export const studioTools = [
   tool('get_reconciliation_results', 'Read saved yearly reconciliation including unsettled bookings, their PayNow candidates and yearly unaccounted totals. Never starts payment checks. Reports missing/stale months. Client filter narrows bookings but yearly PayNow total always remains a whole-year pooled comparison, not assigned to that client.', {
     year: { type: 'integer', minimum: 2026 }, client: nullableString, month: {type:['integer','null'],minimum:1,maximum:12},
   }),
-  tool('query_studio_report', 'Run an existing validated Studio Ops report for revenue, debits, utilisation-related booking counts, grouped months/rooms/types and bank-versus-Acuity comparisons. Supply a fully self-contained question with the dates and context resolved from the conversation.', { question: { type: 'string' } }),
+  tool('query_studio_report', 'Run a validated Studio Ops report for revenue, debits, booking counts, independent AND date filters (including booking creation date and session date together), grouped months/rooms/types and bank-versus-Acuity comparisons. Preserve each field and its date range. Supply a fully self-contained question with the dates and context resolved from the conversation.', { question: { type: 'string' } }),
 ];
 
 function date(value: unknown) {
@@ -258,7 +258,7 @@ export async function runStudioTool(name: string, args: Args): Promise<ToolResul
     const rendered=renderAnswer(validated.query,result);
     const table=studioReportTable(rendered.columns,rendered.rows);
     const queries=isComparisonQuery(validated.query)?validated.query.queries:[validated.query];
-    const scopes=queries.map(query=>`${query.domain==='acuity'?'Acuity booking value is not confirmed bank receipts. Unavailable costs indicate missing saved prices; complete totals cannot be established.':'Raw bank movements include transfers and items ignored for reconciliation.'} ${query.dateRange?`Period: ${query.dateRange.startDate} to ${new Date(Date.parse(query.dateRange.endDateExclusive)-86400000).toISOString().slice(0,10)}.`:'Coverage: all stored records.'}`);
+    const scopes=queries.map(query=>`${query.domain==='acuity'?'Acuity booking value is not confirmed bank receipts. Unavailable costs indicate missing saved prices; complete totals cannot be established.':'Raw bank movements include transfers and items ignored for reconciliation.'} ${query.dateFilters?.length?query.dateFilters.map(filter=>`${filter.field==='created_datetime'?'Booking created date':filter.field==='appointment_datetime'?'Appointment date':filter.field==='value_date'?'Value date':'Transaction date'}: ${filter.startDate} to ${new Date(Date.parse(filter.endDateExclusive)-86400000).toISOString().slice(0,10)}.`).join(' AND '):query.dateRange?`Period: ${query.dateRange.startDate} to ${new Date(Date.parse(query.dateRange.endDateExclusive)-86400000).toISOString().slice(0,10)}.`:'Coverage: all stored records.'}`);
     return {data:{report:{answer:[rendered.answer,...new Set(scopes)].join('\n\n'),table}},sources:[]};
   }
   throw new Error('Unknown studio tool.');

@@ -57,13 +57,15 @@ function buildWhere(query: SemanticQuery): SqlParts {
   const where: string[] = [];
   const params: (string | number)[] = [];
   const dateBasis = selectedDateBasis(query);
-  if (query.dateRange) {
-    params.push(query.dateRange.startDate);
+  const dateFilters = query.dateFilters?.length ? query.dateFilters : query.dateRange ? [{field:dateBasis,...query.dateRange}] : [];
+  for (const filter of dateFilters) {
+    if (!semanticModel[query.domain].allowedDateBases.includes(filter.field)) throw new Error("Unsupported date filter field");
+    params.push(filter.startDate);
     const startPlaceholder = datePlaceholder(query.domain, params.length);
-    where.push(`${dateBasis} >= ${startPlaceholder}`);
-    params.push(query.dateRange.endDateExclusive);
+    where.push(`${filter.field} >= ${startPlaceholder}`);
+    params.push(filter.endDateExclusive);
     const endPlaceholder = datePlaceholder(query.domain, params.length);
-    where.push(`${dateBasis} < ${endPlaceholder}`);
+    where.push(`${filter.field} < ${endPlaceholder}`);
   }
   const metricFilters = defaultMetricFilters(query);
   where.push(...metricFilters);
