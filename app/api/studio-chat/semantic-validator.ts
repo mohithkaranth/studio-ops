@@ -1,3 +1,4 @@
+import {validatePredicate} from "./filter-predicate";
 import { semanticModel, type DateBasis } from "./semantic-model";
 import type { ParsedDateMention } from "./date-parser";
 import { isComparisonQuery, normalizeRowLimit, type ComparisonQuery, type SemanticQuery, type SemanticQueryPayload } from "./semantic-query";
@@ -19,7 +20,7 @@ export function validateAndNormalizeSemanticQuery(raw: SemanticQueryPayload, que
 }
 
 function hasExplicitDateFilters(raw: SemanticQueryPayload): boolean {
-  return isComparisonQuery(raw) ? Array.isArray(raw.queries) && raw.queries.some(child => child?.dateFilters !== undefined) : raw.dateFilters !== undefined;
+  return isComparisonQuery(raw) ? Array.isArray(raw.queries) && raw.queries.some(child => child?.dateFilters !== undefined || child?.predicate !== undefined) : raw.dateFilters !== undefined || raw.predicate !== undefined;
 }
 
 function validDate(value: unknown): value is string {
@@ -49,7 +50,7 @@ function validateComparisonQuery(raw: ComparisonQuery, question: string, parsedD
 
   const queries: SemanticQuery[] = [];
   for (const child of raw.queries) {
-    if (!validateDateFilters(child)) return { type: "clarification", question: "Please specify valid date ranges for each date field." };
+    if (!child || (child.predicate !== undefined && !validatePredicate(child.domain,child.predicate)) || !validateDateFilters(child)) return { type: "clarification", question: "Please specify supported fields, operators and valid filter values." };
     const normalized = normalizeSingleQuery(child, parsedDate, "aggregate_only", sharedDimensions, question);
     if (!normalized || normalized.metrics.length === 0) return { type: "clarification", question: "Which metrics should I compare?" };
     queries.push(normalized);
@@ -68,14 +69,14 @@ function validateComparisonQuery(raw: ComparisonQuery, question: string, parsedD
 }
 
 function validateSingleQuery(raw: SemanticQuery, question: string, parsedDate: ParsedDateMention): ValidationResult {
-  if (!validateDateFilters(raw)) return { type: "clarification", question: "Please specify valid date ranges for each date field." };
+  if ((raw.predicate !== undefined && !validatePredicate(raw.domain,raw.predicate)) || !validateDateFilters(raw)) return { type: "clarification", question: "Please specify supported fields, operators and valid filter values." };
   const query = normalizeSingleQuery(raw, parsedDate, undefined, undefined, question);
   if (!query) return { type: "clarification", question: "Should I look at bank transactions or Acuity bookings?", options: ["Bank", "Acuity"] };
-  if (!query.dateFilters?.length) applyDeterministicRouting(query, question);
-  if (!query.dateFilters?.length) applyGroupedReportIntent(query, question);
+  if (!query.dateFilters?.length && !query.predicate) applyDeterministicRouting(query, question);
+  if (!query.dateFilters?.length && !query.predicate) applyGroupedReportIntent(query, question);
   if (query.metrics.length === 0) return { type: "clarification", question: `Which ${query.domain === "bank" ? "bank" : "Acuity"} metric should I use?` };
   if (query.domain === "bank" && isCombinedBankMovement(query.metrics) && !hasBankRowWording(question)) query.resultMode = "aggregate_only";
-  if (!query.dateFilters?.length) applyAdvancedAggregateIntent(query, question);
+  if (!query.dateFilters?.length && !query.predicate) applyAdvancedAggregateIntent(query, question);
   if (query.resultMode === "aggregate_only" && !isTopQuestion(question)) query.rowLimit = 0;
   else query.rowLimit = query.resultMode === "aggregate_only" ? Math.min(Math.max(Math.trunc(Number(query.rowLimit ?? raw.rowLimit ?? 10)), 1), 100) : normalizeRowLimit(query.resultMode, query.rowLimit ?? raw.rowLimit);
   return { type: "query", query };
@@ -84,10 +85,10 @@ function validateSingleQuery(raw: SemanticQuery, question: string, parsedDate: P
 function normalizeSingleQuery(raw: SemanticQuery, parsedDate: ParsedDateMention, forcedResultMode?: SemanticQuery["resultMode"], forcedDimensions?: string[], question?: string): SemanticQuery | null {
   if (!raw || (raw.domain !== "bank" && raw.domain !== "acuity")) return null;
   const model = semanticModel[raw.domain];
-  const metrics = Array.isArray(raw.metrics) ? raw.metrics.filter((metric) => metric in model.metrics) : [];
+  const metrics = Array.isArray(raw.metrics) ? raw.metrics.filter((metric) => Object.prototype.hasOwnProperty.call(model.metrics,metric)) : [];
   if (raw.domain === "bank" && metrics.includes("bank_credits") && metrics.includes("bank_debits") && !metrics.includes("net_movement")) metrics.push("net_movement");
   const requestedDimensions = forcedDimensions ?? raw.dimensions ?? [];
-  const dimensions = Array.isArray(requestedDimensions) ? requestedDimensions.filter((dimension) => dimension in model.dimensions) : [];
+  const dimensions = Array.isArray(requestedDimensions) ? requestedDimensions.filter((dimension) => Object.prototype.hasOwnProperty.call(model.dimensions,dimension)) : [];
   if (!dimensions.length && shouldImplyMonthlyDateGrouping(raw.domain, question, parsedDate)) dimensions.push("month");
 
   const query: SemanticQuery = {
@@ -95,7 +96,8 @@ function normalizeSingleQuery(raw: SemanticQuery, parsedDate: ParsedDateMention,
     metrics,
     dimensions,
     filters: { ...raw.filters, dateBasis: inferredDateBasis(raw.domain, question) ?? raw.filters?.dateBasis ?? model.defaultDateBasis as NonNullable<SemanticQuery["filters"]>["dateBasis"] },
-    dateRange: raw.dateFilters?.length ? null : parsedDate.parseable ? parsedDate.dateRange : raw.dateRange ?? null,
+    dateRange: raw.dateFilters?.length || (raw.predicate && !raw.dateRange) ? null : parsedDate.parseable ? parsedDate.dateRange : raw.dateRange ?? null,
+    predicate: raw.predicate,
     dateFilters: raw.dateFilters?.map(({field,startDate,endDateExclusive}) => ({field,startDate,endDateExclusive})),
     resultMode: forcedResultMode ?? (raw.resultMode === "rows_only" || raw.resultMode === "aggregate_with_rows" ? raw.resultMode : "aggregate_only"),
   };
