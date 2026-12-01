@@ -16,10 +16,17 @@ import { renderAnswer } from './answer-renderer';
 import { getCustomerProfile } from '@/lib/customer-profiles';
 import { studioReportTable } from './report-table';
 import type {ReportTable} from '@/lib/studio-chat-table';
+import {buildWhere,defaultMetricFilters} from "./sql-builder";
+import {compilePredicate} from "./filter-predicate";
+import {semanticModel} from "./semantic-model";
 import {isComparisonQuery} from './semantic-query';
 
 export type EvidenceLink = { label: string; href: string };
-export type ToolResult = { data: unknown; sources: EvidenceLink[] };
+export type EvidenceCoverage = { label: string; total: number; included: number };
+export type QueryAudit = {source:string;metrics:string[];filters:string[];grouping:string[];returnedRows?:number;matchingRows?:number;limit?:number};
+export type ToolResult = { data: unknown; sources: EvidenceLink[]; audit?: QueryAudit[]; exportSources?: EvidenceLink[]; evidenceCoverage?: EvidenceCoverage };
+const MAX_EXPORT_RECORDS = 5000;
+const MODEL_RECORD_LIMIT = 100;
 type Args = Record<string, unknown>;
 const nullableString = { type: ['string', 'null'] };
 function tool(name: string, description: string, properties: Record<string, unknown>) {
@@ -46,7 +53,7 @@ export const studioTools = [
   tool('get_reconciliation_results', 'Read saved yearly reconciliation including unsettled bookings, their PayNow candidates and yearly unaccounted totals. Never starts payment checks. Reports missing/stale months. Client filter narrows bookings but yearly PayNow total always remains a whole-year pooled comparison, not assigned to that client.', {
     year: { type: 'integer', minimum: 2026 }, client: nullableString, month: {type:['integer','null'],minimum:1,maximum:12},
   }),
-  tool('query_studio_report', 'Run a validated Studio Ops report for revenue, debits, booking counts, independent AND date filters (including booking creation date and session date together), grouped months/rooms/types and bank-versus-Acuity comparisons. Preserve each field and its date range. Supply a fully self-contained question with the dates and context resolved from the conversation.', { question: { type: 'string' } }),
+  tool('query_studio_report', 'Run a validated Studio Ops report for revenue, debits, booking counts, combined typed field predicates (AND/OR/NOT, room, type, price, status, bank counterparty), independent AND date filters (including booking creation date and session date together), grouped months/rooms/types and bank-versus-Acuity comparisons. Preserve each field and its date range. Supply a fully self-contained question with the dates and context resolved from the conversation.', { question: { type: 'string' } }),
 ];
 
 function date(value: unknown) {
@@ -177,9 +184,11 @@ export async function runStudioTool(name: string, args: Args): Promise<ToolResul
           and (${searchFilter})
         order by ${sourceKey},t.id
       ) select count(*)::int as count, coalesce(sum(cents),0)::text as "totalCents",
-        coalesce((select jsonb_agg(r) from (select * from matched order by date,id limit 100) r),'[]'::jsonb) as records from matched`;
+        coalesce((select jsonb_agg(r) from (select * from matched order by date,id limit ${MAX_EXPORT_RECORDS}) r),'[]'::jsonb) as records from matched`;
     const data = result[0];
-    return { data: { ...data, transactionType: incoming ? 'credit' : 'debit', totalCents: Number(data.totalCents), records: data.records.map(row=>({ ...row, status: !incoming ? 'Outgoing bank debit' : ignoredBankCredit(row.description) ? 'Ignored for reconciliation' : row.matched ? 'PayNow matched (accounted for)' : row.allocated_cents ? 'Saved allocation' : 'Unaccounted', href: `/bank-statements?uploadId=${row.upload_id}#payment-${row.id}` })) }, sources: data.records.map(row=>({label:`${row.date} · ${incoming ? 'Credit' : 'Debit'} SGD ${(row.cents/100).toFixed(2)} · ${row.description}`,href:`/bank-statements?uploadId=${row.upload_id}#payment-${row.id}`})) };
+    const records=data.records.map(row=>({ ...row, status: !incoming ? 'Outgoing bank debit' : ignoredBankCredit(row.description) ? 'Ignored for reconciliation' : row.matched ? 'PayNow matched (accounted for)' : row.allocated_cents ? 'Saved allocation' : 'Unaccounted', href: `/bank-statements?uploadId=${row.upload_id}#payment-${row.id}` }));
+    const exportSources=records.map(row=>({label:`${row.date} · ${incoming ? 'Credit' : 'Debit'} SGD ${(row.cents/100).toFixed(2)} · ${row.description}`,href:row.href}));
+    return {data:{...data,transactionType:incoming?'credit':'debit',totalCents:Number(data.totalCents),records:records.slice(0,MODEL_RECORD_LIMIT)},sources:exportSources.slice(0,MODEL_RECORD_LIMIT),exportSources,evidenceCoverage:{label:incoming?'Matching bank credits':'Matching bank debits',total:data.count,included:exportSources.length}};
   }
   if (name === 'find_acuity_bookings') {
     const { start, end } = range(args);
@@ -197,9 +206,12 @@ export async function runStudioTool(name: string, args: Args): Promise<ToolResul
           and (${nameSearch}::text is null or ${sql.unsafe(CUSTOMER_IDENTITY_SQL)} in (select ${sql.unsafe(CUSTOMER_IDENTITY_SQL)} from acuity_appointments where concat_ws(' ',client_first_name,client_last_name,client_email) ilike ${nameSearch})))
 
       select count(*)::int as count, coalesce(sum(round(price*100)),0)::text as "totalCents", count(*) filter(where price is null)::int as "missingPrices",
-        coalesce((select jsonb_agg(r) from (select * from bookings order by appointment_datetime,id limit 100) r),'[]'::jsonb) as records from bookings`;
+        coalesce((select jsonb_agg(r) from (select * from bookings order by appointment_datetime,id limit ${MAX_EXPORT_RECORDS}) r),'[]'::jsonb) as records from bookings`;
     const data = result[0];
-    return { data: {...data,scope:nameSearch?'All matching customer records; individual booking emails identify each record':'Resolved customer',totalCents:Number(data.totalCents),records:data.records.map(row=>({...row,href:`/acuity/appointments/${row.id}`}))},sources:data.records.map(row=>({label:`${row.client} · ${String(row.appointment_datetime).slice(0,10)} · ${row.appointment_type_name}`,href:`/acuity/appointments/${row.id}`})) };
+    const records=data.records.map(row=>({...row,href:`/acuity/appointments/${row.id}`}));
+    const day=(value:unknown)=>value?new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Singapore',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(String(value))):'Unknown';
+    const exportSources=data.records.map(row=>({label:`${row.client} · Session ${day(row.appointment_datetime)} · Booked ${day(row.created_datetime)} · ${row.appointment_type_name} · ${row.price==null?'Cost unavailable':`SGD ${Number(row.price).toFixed(2)}`}`,href:`/acuity/appointments/${row.id}`}));
+    return {data:{...data,scope:nameSearch?'All matching customer records; individual booking emails identify each record':'Resolved customer',totalCents:Number(data.totalCents),records:records.slice(0,MODEL_RECORD_LIMIT)},sources:exportSources.slice(0,MODEL_RECORD_LIMIT),exportSources,evidenceCoverage:{label:'Matching appointments',total:data.count,included:exportSources.length}};
   }
   if (name === 'get_booking_details') {
     const id = String(args.appointmentId);
@@ -259,7 +271,27 @@ export async function runStudioTool(name: string, args: Args): Promise<ToolResul
     const table=studioReportTable(rendered.columns,rendered.rows);
     const queries=isComparisonQuery(validated.query)?validated.query.queries:[validated.query];
     const scopes=queries.map(query=>`${query.domain==='acuity'?'Acuity booking value is not confirmed bank receipts. Unavailable costs indicate missing saved prices; complete totals cannot be established.':'Raw bank movements include transfers and items ignored for reconciliation.'} ${query.dateFilters?.length?query.dateFilters.map(filter=>`${filter.field==='created_datetime'?'Booking created date':filter.field==='appointment_datetime'?'Appointment date':filter.field==='value_date'?'Value date':'Transaction date'}: ${filter.startDate} to ${new Date(Date.parse(filter.endDateExclusive)-86400000).toISOString().slice(0,10)}.`).join(' AND '):query.dateRange?`Period: ${query.dateRange.startDate} to ${new Date(Date.parse(query.dateRange.endDateExclusive)-86400000).toISOString().slice(0,10)}.`:'Coverage: all stored records.'}`);
-    return {data:{report:{answer:[rendered.answer,...new Set(scopes)].join('\n\n'),table}},sources:[]};
+    const audit:QueryAudit[]=queries.map((query,index)=>{
+      const model=semanticModel[query.domain];
+      const filters:string[]=[];
+      const basis=query.filters?.dateBasis??model.defaultDateBasis;
+      const dates=query.dateFilters?.length?query.dateFilters:query.dateRange?[{field:basis,...query.dateRange}]:[];
+      const dateLabels:Record<string,string>={created_datetime:'Booking creation date',appointment_datetime:'Session date',transaction_date:'Transaction date',value_date:'Value date'};
+      for(const range of dates)filters.push(`${dateLabels[range.field]}: ${range.startDate} through ${new Date(Date.parse(range.endDateExclusive)-86400000).toISOString().slice(0,10)} (Singapore dates)`);
+      if(query.filters?.customerKey)filters.push('Resolved customer identity');
+      else if(query.filters?.searchText)filters.push('Search: '+query.filters.searchText);
+      if(query.domain==='bank'&&query.filters?.transactionType&&query.filters.transactionType!=='both')filters.push('Transaction direction: '+query.filters.transactionType);
+      for(const rule of defaultMetricFilters(query))filters.push(rule.includes('canceled')?'Cancelled bookings excluded':rule==='credit > 0'?'Positive credits only':rule==='debit > 0'?'Positive debits only':'Default metric exclusion');
+      if(query.predicate)filters.push(compilePredicate(query.domain,query.predicate,[]).description);
+      const grouped=(query.dimensions??[]).map(key=>model.dimensions[key].label+(key==='month'||key==='year'?' by '+dateLabels[basis]:''));
+      const matching=queries.length===1?result.summaryRows?.[0]?.total_count??(query.dimensions?.length?undefined:result.aggregateRows?.[0]?.booking_count??result.aggregateRows?.[0]?.transaction_count):undefined;
+      const actual=result.sqlDebug[index];
+      if(!actual)throw new Error('Missing executed query evidence');
+      const expected=buildWhere(query);
+      if(expected.where.some(clause=>!actual.sql.includes(clause)))throw new Error('Report filter evidence mismatch');
+      return {source:query.domain==='acuity'?'Acuity appointments':'Uploaded bank transactions',metrics:query.metrics.map(key=>model.metrics[key].label),filters:[...new Set(filters)],grouping:grouped,returnedRows:queries.length===1?rendered.rows.length:undefined,matchingRows:matching==null?undefined:Number(matching),limit:query.rowLimit||undefined};
+    });
+    return {data:{report:{answer:[rendered.answer,...new Set(scopes)].join('\n\n'),table}},sources:[],audit};
   }
   throw new Error('Unknown studio tool.');
 }
