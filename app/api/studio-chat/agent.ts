@@ -1,4 +1,4 @@
-import { runStudioTool, studioTools, type EvidenceLink } from './studio-tools';
+import { runStudioTool, studioTools, type EvidenceLink, type EvidenceCoverage } from './studio-tools';
 import {validReportTable,type ReportTable} from '@/lib/studio-chat-table';
 import {recordReport} from './record-report';
 import {lookupStripePayment,stripeReferencesInQuestion} from '@/lib/stripe/payment-lookup';
@@ -21,6 +21,9 @@ export async function answerStudioQuestion(question: string, history: ChatMessag
   const today = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Singapore',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
   const input: unknown[] = [...history,{role:'user',content:question}];
   const sources = new Map<string,EvidenceLink>();
+  const exportSources = new Map<string,EvidenceLink>();
+  const evidenceCoverage = new Map<string,EvidenceCoverage>();
+  const supportingRecords=()=>({sources:[...sources.values()].slice(0,20),exportSources:[...exportSources.values()],evidenceCoverage:[...evidenceCoverage.values()]});
   let cashReport: string | null = null;
   let calls = 0;
   const deadline = Date.now()+230000;
@@ -38,7 +41,7 @@ export async function answerStudioQuestion(question: string, history: ChatMessag
     const pending = result.output.filter(item=>item.type==='function_call');
     if (!pending.length) {
       const answer = result.output.flatMap(item=>item.content??[]).filter(item=>item.type==='output_text').map(item=>item.text??'').join('\n').trim();
-      if (answer && result.status !== 'incomplete') return {answer:cashReport ?? answer,sources:[...sources.values()].slice(0,20),columns:[],rows:[]};
+      if (answer && result.status !== 'incomplete') return {answer:cashReport ?? answer,...supportingRecords(),columns:[],rows:[]};
       throw new Error('The answer could not finish. Please narrow the question and retry.');
     }
     for (const call of pending) {
@@ -49,15 +52,17 @@ export async function answerStudioQuestion(question: string, history: ChatMessag
         const evidence = await runStudioTool(call.name ?? '',args);
         output = evidence.data;
         evidence.sources.forEach(source=>sources.set(source.href,source));
+        (evidence.exportSources??evidence.sources).forEach(source=>exportSources.set(source.href,source));
+        if(evidence.evidenceCoverage) evidenceCoverage.set(JSON.stringify([call.name,args]),evidence.evidenceCoverage);
         const groupedReport=/\b(by month|monthly|by year|yearly|compare|comparison|versus|vs|side.by.side|by room|by client|by type|credits? and debits?|debits? and credits?)\b/i.test(question);
         const tableReport=/\b(table|tabular|report)\b/i.test(question)&&!groupedReport?recordReport(call.name??'',evidence.data):null;
-        if(tableReport&&validReportTable(tableReport.table))return {...tableReport,sources:[...sources.values()].slice(0,20),columns:[],rows:[]};
+        if(tableReport&&validReportTable(tableReport.table))return {...tableReport,...supportingRecords(),columns:[],rows:[]};
         // Validated report tools already calculate and shape the final answer.
         // Avoid re-investigating every table row or asking the model to rewrite totals.
         if(['find_customer_contacts','get_customer_analytics','get_client_booking_report','query_studio_report'].includes(call.name??'')&&evidence.data&&typeof evidence.data==='object'&&'report' in evidence.data) {
           const report=evidence.data.report as {answer?:unknown;table?:unknown};
           if(typeof report.answer==='string'&&(validReportTable(report.table)||Array.isArray((report.table as ReportTable)?.rows)&&!(report.table as ReportTable).rows.length)) {
-            return {answer:report.answer,table:validReportTable(report.table)?report.table:undefined,sources:[...sources.values()].slice(0,20),columns:[],rows:[]};
+            return {answer:report.answer,table:validReportTable(report.table)?report.table:undefined,...supportingRecords(),columns:[],rows:[]};
           }
         }
         if(call.name==='get_bank_cash_movement' && /cash[\s-]*movement/i.test(question) && /\breport\b/i.test(question)
