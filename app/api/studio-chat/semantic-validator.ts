@@ -10,11 +10,29 @@ const REVENUE_CLARIFICATION = { type: "clarification" as const, question: "For r
 const SHARED_COMPARISON_DIMENSIONS = new Set(["month", "year"]);
 
 export function validateAndNormalizeSemanticQuery(raw: SemanticQueryPayload, question: string, parsedDate: ParsedDateMention): ValidationResult {
-  if (parsedDate.dateMentioned && !parsedDate.parseable) return { type: "clarification", question: "What exact date range should I use?" };
+  if (!raw || typeof raw !== "object") return { type: "clarification", question: "Which report should I run?" };
+  if (parsedDate.dateMentioned && !parsedDate.parseable && !hasExplicitDateFilters(raw)) return { type: "clarification", question: "What exact date range should I use?" };
   if (isComparisonQuery(raw)) return validateComparisonQuery(raw, question, parsedDate);
   if (raw?.clarification?.needed) return { type: "clarification", question: raw.clarification.question, options: raw.clarification.options };
   if (isUnsourcedRevenue(question)) return REVENUE_CLARIFICATION;
   return validateSingleQuery(raw, question, parsedDate);
+}
+
+function hasExplicitDateFilters(raw: SemanticQueryPayload): boolean {
+  return isComparisonQuery(raw) ? Array.isArray(raw.queries) && raw.queries.some(child => child?.dateFilters !== undefined) : raw.dateFilters !== undefined;
+}
+
+function validDate(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(value);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function validateDateFilters(raw: SemanticQuery): boolean {
+  if (raw.dateFilters === undefined) return true;
+  return Array.isArray(raw.dateFilters) && raw.dateFilters.length > 0 && raw.dateFilters.length <= 8 &&
+    raw.dateFilters.every(filter => filter && semanticModel[raw.domain]?.allowedDateBases.includes(filter.field) &&
+      validDate(filter.startDate) && validDate(filter.endDateExclusive) && filter.startDate < filter.endDateExclusive);
 }
 
 function validateComparisonQuery(raw: ComparisonQuery, question: string, parsedDate: ParsedDateMention): ValidationResult {
@@ -31,6 +49,7 @@ function validateComparisonQuery(raw: ComparisonQuery, question: string, parsedD
 
   const queries: SemanticQuery[] = [];
   for (const child of raw.queries) {
+    if (!validateDateFilters(child)) return { type: "clarification", question: "Please specify valid date ranges for each date field." };
     const normalized = normalizeSingleQuery(child, parsedDate, "aggregate_only", sharedDimensions, question);
     if (!normalized || normalized.metrics.length === 0) return { type: "clarification", question: "Which metrics should I compare?" };
     queries.push(normalized);
@@ -49,13 +68,14 @@ function validateComparisonQuery(raw: ComparisonQuery, question: string, parsedD
 }
 
 function validateSingleQuery(raw: SemanticQuery, question: string, parsedDate: ParsedDateMention): ValidationResult {
+  if (!validateDateFilters(raw)) return { type: "clarification", question: "Please specify valid date ranges for each date field." };
   const query = normalizeSingleQuery(raw, parsedDate, undefined, undefined, question);
   if (!query) return { type: "clarification", question: "Should I look at bank transactions or Acuity bookings?", options: ["Bank", "Acuity"] };
-  applyDeterministicRouting(query, question);
-  applyGroupedReportIntent(query, question);
+  if (!query.dateFilters?.length) applyDeterministicRouting(query, question);
+  if (!query.dateFilters?.length) applyGroupedReportIntent(query, question);
   if (query.metrics.length === 0) return { type: "clarification", question: `Which ${query.domain === "bank" ? "bank" : "Acuity"} metric should I use?` };
   if (query.domain === "bank" && isCombinedBankMovement(query.metrics) && !hasBankRowWording(question)) query.resultMode = "aggregate_only";
-  applyAdvancedAggregateIntent(query, question);
+  if (!query.dateFilters?.length) applyAdvancedAggregateIntent(query, question);
   if (query.resultMode === "aggregate_only" && !isTopQuestion(question)) query.rowLimit = 0;
   else query.rowLimit = query.resultMode === "aggregate_only" ? Math.min(Math.max(Math.trunc(Number(query.rowLimit ?? raw.rowLimit ?? 10)), 1), 100) : normalizeRowLimit(query.resultMode, query.rowLimit ?? raw.rowLimit);
   return { type: "query", query };
@@ -75,7 +95,8 @@ function normalizeSingleQuery(raw: SemanticQuery, parsedDate: ParsedDateMention,
     metrics,
     dimensions,
     filters: { ...raw.filters, dateBasis: inferredDateBasis(raw.domain, question) ?? raw.filters?.dateBasis ?? model.defaultDateBasis as NonNullable<SemanticQuery["filters"]>["dateBasis"] },
-    dateRange: parsedDate.parseable ? parsedDate.dateRange : raw.dateRange ?? null,
+    dateRange: raw.dateFilters?.length ? null : parsedDate.parseable ? parsedDate.dateRange : raw.dateRange ?? null,
+    dateFilters: raw.dateFilters?.map(({field,startDate,endDateExclusive}) => ({field,startDate,endDateExclusive})),
     resultMode: forcedResultMode ?? (raw.resultMode === "rows_only" || raw.resultMode === "aggregate_with_rows" ? raw.resultMode : "aggregate_only"),
   };
 
