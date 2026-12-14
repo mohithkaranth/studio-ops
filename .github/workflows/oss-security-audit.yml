@@ -77,6 +77,21 @@ jobs:
 
   remediate:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -93,9 +108,9 @@ jobs:
         run: npm run test:security
       - name: Type check
         run: npx --no-install tsc --noEmit
-      - name: Production build with isolated placeholder database URL
+      - name: Production build with disposable PostgreSQL
         env:
-          DATABASE_URL: postgresql://ci:ci@127.0.0.1:1/ci
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/ci
         run: npm run build
       - name: Verify candidate manifest changes
         run: |
@@ -118,3 +133,40 @@ jobs:
             package-lock.json
           retention-days: 3
           if-no-files-found: error
+
+  persist-candidates:
+    needs: remediate
+    if: github.ref == 'refs/heads/security/oss-audit' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate-dependency-manifests
+          path: /tmp/studio-ops-candidate
+      - name: Persist tested dependency manifests on audit branch only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/security/oss-audit
+          for f in package.json package-lock.json; do
+            test -f "/tmp/studio-ops-candidate/$f"
+            test ! -L "/tmp/studio-ops-candidate/$f"
+            python -m json.tool "/tmp/studio-ops-candidate/$f" >/dev/null
+            cp -- "/tmp/studio-ops-candidate/$f" "$f"
+          done
+          git add -- package.json package-lock.json
+          if git diff --cached --quiet; then
+            echo 'No dependency manifest changes to persist'
+            exit 0
+          fi
+          git config user.name 'studio-ops-security-ci'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Apply tested compatible dependency security updates'
+          git push origin HEAD:refs/heads/security/oss-audit
