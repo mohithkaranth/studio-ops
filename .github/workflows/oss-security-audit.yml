@@ -104,6 +104,11 @@ jobs:
           npm audit fix --ignore-scripts --no-fund --json > /tmp/fix.json || true
           node -e 'const a=require("/tmp/fix.json"); if(a.error) throw Error("npm audit fix failed"); console.log(JSON.stringify({added:a.added,removed:a.removed,changed:a.changed,vulnerabilities:a.audit?.metadata?.vulnerabilities??a.metadata?.vulnerabilities}))'
           npm ci --ignore-scripts --no-audit --no-fund
+      - name: Attempt remaining dependency fixes in isolated candidate
+        run: |
+          npm audit fix --force --ignore-scripts --no-fund --json > /tmp/force-fix.json 2>/tmp/force-fix.stderr || true
+          node -e 'const a=require("/tmp/force-fix.json"); if(a.error) process.exit(1); console.log(JSON.stringify(a.audit?.metadata?.vulnerabilities??a.metadata?.vulnerabilities??{}))'
+          npm ci --ignore-scripts --no-audit --no-fund
       - name: Security regression tests
         run: npm run test:security
       - name: Type check
@@ -136,7 +141,7 @@ jobs:
 
   persist-candidates:
     needs: remediate
-    if: github.ref == 'refs/heads/security/oss-audit' && github.event_name == 'push'
+    if: false # Forced dependency candidates require explicit review before persistence
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
