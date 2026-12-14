@@ -12,7 +12,7 @@ export async function GET() {
       {
         success: false,
         status: 500,
-        message: 'Missing ACUITY_USER_ID or ACUITY_API_KEY environment variables.',
+        message: 'Acuity integration is not configured.',
       },
       { status: 500 },
     )
@@ -41,16 +41,11 @@ export async function GET() {
     }
 
     if (!response.ok) {
-      const details =
-        payload && typeof payload === 'object' && 'message' in payload
-          ? String(payload.message)
-          : `Acuity request failed with status ${response.status}.`
-
       return Response.json(
         {
           success: false,
           status: response.status,
-          message: details,
+          message: 'Acuity request failed.',
         },
         { status: response.status },
       )
@@ -64,15 +59,12 @@ export async function GET() {
       message: 'Acuity credentials are valid.',
       sampleCount: appointments.length,
     })
-  } catch (error) {
+  } catch {
     return Response.json(
       {
         success: false,
         status: 502,
-        message:
-          error instanceof Error
-            ? `Unable to reach Acuity API: ${error.message}`
-            : 'Unable to reach Acuity API.',
+        message: 'Unable to reach Acuity API.',
       },
       { status: 502 },
     )
