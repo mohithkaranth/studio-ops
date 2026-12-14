@@ -93,8 +93,14 @@ jobs:
         run: npm run test:security
       - name: Type check
         run: npx --no-install tsc --noEmit
-      - name: Production build without production credentials
+      - name: Production build with isolated placeholder database URL
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:1/ci
         run: npm run build
+      - name: Verify candidate manifest changes
+        run: |
+          git diff --stat -- package.json package-lock.json
+          git diff --quiet -- package.json package-lock.json && echo 'No manifest changes' || echo 'Candidate manifests changed'
       - name: Post-fix severity counts
         if: always()
         run: |
