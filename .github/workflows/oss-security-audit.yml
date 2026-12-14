@@ -1,0 +1,44 @@
+name: Open-source security audit
+on:
+  push:
+    branches: [security/oss-audit]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Semgrep
+        run: docker run --rm -v "$PWD:/src" semgrep/semgrep semgrep scan --config p/default --metrics off --json --output /src/semgrep.json /src
+        continue-on-error: true
+      - name: Gitleaks
+        run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks git /repo --redact=100 --report-format json --report-path /repo/gitleaks.json
+        continue-on-error: true
+      - name: Trivy
+        run: docker run --rm -v "$PWD:/repo" aquasec/trivy fs --scanners vuln,misconfig --format json --output /repo/trivy.json /repo
+        continue-on-error: true
+      - name: OSV
+        run: docker run --rm -v "$PWD:/src" ghcr.io/google/osv-scanner:latest scan source -r /src --format json > osv.json
+        continue-on-error: true
+      - name: Publish counts only
+        if: always()
+        run: |
+          python - <<'PY'
+          import json, pathlib
+          for name,key in [('semgrep','results'),('trivy','Results'),('osv','results'),('gitleaks',None)]:
+              try:
+                  d=json.loads(pathlib.Path(name+'.json').read_text())
+                  if name=='trivy':
+                      print(name, 'vulnerabilities:', sum(len(x.get('Vulnerabilities') or []) for x in d.get(key,[])), 'misconfigurations:', sum(len(x.get('Misconfigurations') or []) for x in d.get(key,[])))
+                  elif name=='osv':
+                      print(name, 'vulnerabilities:', sum(len(p.get('vulnerabilities',[])) for r in d.get(key,[]) for p in r.get('packages',[])))
+                  else:
+                      print(name, 'findings:', len(d.get(key,[]) if key else d or []))
+              except Exception:
+                  print(name, 'report unavailable')
+          PY
