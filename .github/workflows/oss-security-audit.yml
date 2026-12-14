@@ -42,3 +42,34 @@ jobs:
               except Exception:
                   print(name, 'report unavailable')
           PY
+
+      - name: Severity breakdown (no source paths or secrets)
+        if: always()
+        run: |
+          python - <<'PY'
+          import json, collections
+          for name in ('semgrep','trivy','osv'):
+              try:
+                  d=json.load(open(name+'.json'))
+                  if name=='semgrep':
+                      c=collections.Counter(x.get('extra',{}).get('severity','UNKNOWN') for x in d['results'])
+                  elif name=='trivy':
+                      c=collections.Counter(x.get('Severity','UNKNOWN') for r in d['Results'] for x in (r.get('Vulnerabilities') or []))
+                  else:
+                      c=collections.Counter('with fix' if any(a.get('events') and any('fixed' in e for e in a['events']) for a in v.get('affected',[]) for a in a.get('ranges',[])) else 'fix not established' for r in d.get('results',[]) for p in r.get('packages',[]) for v in p.get('vulnerabilities',[]))
+                  print(name, dict(c))
+              except Exception as e:
+                  print(name, 'severity report unavailable', type(e).__name__)
+          PY
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Run existing security regression tests
+        run: npm run test:security
+      - name: npm audit severity and fix feasibility
+        if: always()
+        run: |
+          npm audit --json > /tmp/npm-audit.json || true
+          node -e 'const a=require("/tmp/npm-audit.json"); console.log(JSON.stringify(a.metadata?.vulnerabilities ?? {})); if(a.error) process.exit(1)'
