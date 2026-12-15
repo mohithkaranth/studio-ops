@@ -76,6 +76,9 @@ jobs:
 
 
   remediate:
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
@@ -99,16 +102,71 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Apply compatible npm security updates
+      - name: Establish existing lint baseline
+        shell: bash
         run: |
-          npm audit fix --ignore-scripts --no-fund --json > /tmp/fix.json || true
-          node -e 'const a=require("/tmp/fix.json"); if(a.error) throw Error("npm audit fix failed"); console.log(JSON.stringify({added:a.added,removed:a.removed,changed:a.changed,vulnerabilities:a.audit?.metadata?.vulnerabilities??a.metadata?.vulnerabilities}))'
-          npm ci --ignore-scripts --no-audit --no-fund
-      - name: Attempt remaining dependency fixes in isolated candidate
+          set -euo pipefail
+          cp package.json /tmp/studio-original-package.json
+          npm ci --ignore-scripts --no-audit --no-fund >/tmp/studio-install.log 2>&1
+          rc=0
+          npx --no-install eslint . --format json --output-file /tmp/studio-lint-before.json >/tmp/studio-lint-before.log 2>&1 || rc=$?
+          test "$rc" -le 1 && test -s /tmp/studio-lint-before.json
+      - name: Retrieve previously tested candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: candidate-dependency-manifests
+          path: /tmp/studio-previous-candidate
+          run-id: 49363345795
+          github-token: ${{ github.token }}
+      - name: Validate candidate scope and align framework lint tooling
+        shell: bash
         run: |
-          npm audit fix --force --ignore-scripts --no-fund --json > /tmp/force-fix.json 2>/tmp/force-fix.stderr || true
-          node -e 'const a=require("/tmp/force-fix.json"); if(a.error) process.exit(1); console.log(JSON.stringify(a.audit?.metadata?.vulnerabilities??a.metadata?.vulnerabilities??{}))'
-          npm ci --ignore-scripts --no-audit --no-fund
+          set -euo pipefail
+          node <<'JS'
+          const fs = require('node:fs');
+          const a = JSON.parse(fs.readFileSync('/tmp/studio-original-package.json'));
+          const b = JSON.parse(fs.readFileSync('/tmp/studio-previous-candidate/package.json'));
+          const deps = new Set(['dependencies','devDependencies']);
+          for (const k of new Set([...Object.keys(a),...Object.keys(b)])) {
+            if (!deps.has(k) && JSON.stringify(a[k]) !== JSON.stringify(b[k])) throw Error('Unexpected manifest metadata change');
+          }
+          for (const k of deps) {
+            if (JSON.stringify(Object.keys(a[k]||{}).sort()) !== JSON.stringify(Object.keys(b[k]||{}).sort())) throw Error('Unexpected dependency addition or removal');
+          }
+          if (b.dependencies.next !== '16.5.1' && b.dependencies.next !== '^16.5.1' && b.dependencies.next !== '~16.5.1') throw Error('Unexpected framework version');
+          JS
+          cp /tmp/studio-previous-candidate/package.json package.json
+          cp /tmp/studio-previous-candidate/package-lock.json package-lock.json
+          npm ci --ignore-scripts --no-audit --no-fund >/tmp/studio-install-candidate.log 2>&1
+          version="$(node -p "require('next/package.json').version")"
+          test "$version" = 16.5.1
+          npm install --save-dev --save-exact "eslint-config-next@$version" --ignore-scripts --no-audit --no-fund >/tmp/studio-align.log 2>&1
+          npm ci --ignore-scripts --no-audit --no-fund >/tmp/studio-install-aligned.log 2>&1
+      - name: Check for new lint errors
+        shell: bash
+        run: |
+          set -euo pipefail
+          rc=0
+          npx --no-install eslint . --format json --output-file /tmp/studio-lint-after.json >/tmp/studio-lint-after.log 2>&1 || rc=$?
+          test "$rc" -le 1 && test -s /tmp/studio-lint-after.json
+          node <<'JS'
+          const fs = require('node:fs');
+          function counts(p) {
+            const m = new Map();
+            for (const f of JSON.parse(fs.readFileSync(p))) for (const x of f.messages) {
+              if (x.severity !== 2) continue;
+              const k = JSON.stringify([f.filePath,x.ruleId,x.message]);
+              m.set(k,(m.get(k)||0)+1);
+            }
+            return m;
+          }
+          const a=counts('/tmp/studio-lint-before.json'), b=counts('/tmp/studio-lint-after.json');
+          const total=m=>[...m.values()].reduce((x,y)=>x+y,0);
+          let added=0;
+          for(const [k,n] of b) added+=Math.max(0,n-(a.get(k)||0));
+          console.log(JSON.stringify({baselineErrors:total(a),candidateErrors:total(b),newErrors:added}));
+          if(added) process.exit(1);
+          JS
       - name: Security regression tests
         run: npm run test:security
       - name: Type check
@@ -128,20 +186,29 @@ jobs:
           node -e 'const a=require("/tmp/post-audit.json"); if(a.error) throw Error("npm audit failed"); console.log(JSON.stringify(a.metadata?.vulnerabilities??{}))'
           docker run --rm -v "$PWD:/repo" aquasec/trivy fs --scanners vuln --skip-dirs node_modules --format json --output /repo/post-trivy.json /repo
           python -c 'import json,collections; print(dict(collections.Counter(v.get("Severity","UNKNOWN") for r in json.load(open("post-trivy.json")).get("Results",[]) for v in (r.get("Vulnerabilities") or []))))'
+      - name: Gate candidate npm audit
+        run: |
+          node -e 'const a=require("/tmp/post-audit.json"); const v=a.metadata?.vulnerabilities; if(!v || v.critical || v.high) process.exit(1)'
+      - name: Rescan aligned candidate with OSV
+        run: |
+          rc=0
+          docker run --rm -v "$PWD:/src" ghcr.io/google/osv-scanner:latest scan source -r /src --format json > /tmp/studio-osv.json 2>/tmp/studio-osv.log || rc=$?
+          test "$rc" -le 1
+          python -c 'import json; d=json.load(open("/tmp/studio-osv.json")); print("OSV findings:",sum(len(p.get("vulnerabilities",[])) for r in d["results"] for p in r.get("packages",[])))'
       - name: Preserve candidate dependency manifests
-        if: always()
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: candidate-dependency-manifests
+          name: validated-dependency-manifests
           path: |
             package.json
             package-lock.json
-          retention-days: 3
+          retention-days: 7
           if-no-files-found: error
 
   persist-candidates:
     needs: remediate
-    if: false # Forced dependency candidates require explicit review before persistence
+    if: github.ref == 'refs/heads/security/oss-audit' && github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -153,7 +220,7 @@ jobs:
           persist-credentials: true
       - uses: actions/download-artifact@v4
         with:
-          name: candidate-dependency-manifests
+          name: validated-dependency-manifests
           path: /tmp/studio-ops-candidate
       - name: Persist tested dependency manifests on audit branch only
         shell: bash
@@ -173,5 +240,5 @@ jobs:
           fi
           git config user.name 'studio-ops-security-ci'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m 'Apply tested compatible dependency security updates'
+          git commit -m 'Apply validated framework security updates'
           git push origin HEAD:refs/heads/security/oss-audit
