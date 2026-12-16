@@ -139,11 +139,12 @@ jobs:
         run: |
           docker run --rm -i --network studio-audit-net node:22-bookworm node --input-type=module <<'JS'
           const base='http://studio-audit-app:3000';
+          const origin='http://localhost:3000';
           let stage='readiness';
           const requireCheck=(v)=>{if(!v)throw Error('check failed');};
-          const call=(path,options={})=>fetch(base+path,{redirect:'manual',...options,signal:AbortSignal.timeout(15000)});
-          const loginHeaders={origin:base,'content-type':'application/x-www-form-urlencoded'};
-          const chatHeaders={origin:base,'content-type':'application/json'};
+          const call=(path,options={})=>fetch(base+path,{redirect:'manual',...options,headers:{host:'localhost:3000',...options.headers},signal:AbortSignal.timeout(15000)});
+          const loginHeaders={origin,'content-type':'application/x-www-form-urlencoded'};
+          const chatHeaders={origin,'content-type':'application/json'};
           try {
             let ready=false;
             for(let n=0;n<40;n++){try{if((await call('/login')).status===200){ready=true;break;}}catch{}await new Promise(r=>setTimeout(r,1500));}
@@ -156,7 +157,9 @@ jobs:
             requireCheck((await call('/api/auth/login',{method:'POST',headers:{...loginHeaders,origin:'http://invalid.test'},body:'username=synthetic-audit&password=wrong'})).status===403);
             stage='invalid login';
             let r=await call('/api/auth/login',{method:'POST',headers:loginHeaders,body:'username=synthetic-audit&password=wrong'});
+            console.log('Invalid login response status:',r.status);
             requireCheck(r.status===303&&!r.headers.get('set-cookie')?.includes('__Host-studio_ops_session='));
+            requireCheck(new URL(r.headers.get('location'),base).searchParams.get('error')==='invalid');
             stage='valid synthetic login';
             r=await call('/api/auth/login',{method:'POST',headers:loginHeaders,body:'username=synthetic-audit&password=SyntheticAuditPassphraseOnly'});
             const set=r.headers.get('set-cookie')||'';
@@ -172,7 +175,7 @@ jobs:
             r=await call('/api/studio-chat',{method:'POST',headers:{...chatHeaders,cookie},body:'null'});
             requireCheck(r.status===400);
             stage='logout and session invalidation';
-            r=await call('/api/auth/logout',{method:'POST',headers:{origin:base,cookie}});
+            r=await call('/api/auth/logout',{method:'POST',headers:{origin,cookie}});
             requireCheck(r.status===303);
             requireCheck((await call('/api/acuity/test',{headers:{cookie}})).status===401);
             console.log('Synthetic HTTP authentication and session checks passed');
