@@ -1,86 +1,73 @@
-name: Open-source security audit
+name: Studio Ops security validation
 on:
   push:
     branches: [security/oss-audit]
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: studio-ops-security-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  audit:
+  static-audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Semgrep
-        run: docker run --rm -v "$PWD:/src" semgrep/semgrep semgrep scan --config p/default --metrics off --json --output /src/semgrep.json /src
-        continue-on-error: true
-      - name: Gitleaks
-        run: docker run --rm -v "$PWD:/repo" zricethezav/gitleaks git /repo --redact=100 --report-format json --report-path /repo/gitleaks.json
-        continue-on-error: true
-      - name: Trivy
-        run: docker run --rm -v "$PWD:/repo" aquasec/trivy fs --scanners vuln,misconfig --format json --output /repo/trivy.json /repo
-        continue-on-error: true
-      - name: OSV
-        run: docker run --rm -v "$PWD:/src" ghcr.io/google/osv-scanner:latest scan source -r /src --format json > osv.json
-        continue-on-error: true
-      - name: Publish counts only
-        if: always()
+      - name: Source, dependency and credential scan summaries
+        shell: bash
         run: |
-          python - <<'PY'
-          import json, pathlib
-          for name,key in [('semgrep','results'),('trivy','Results'),('osv','results'),('gitleaks',None)]:
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/studio-reports"
+          chmod 777 "$RUNNER_TEMP/studio-reports"
+          out="$RUNNER_TEMP/studio-reports"
+          rc=0
+          docker run --rm -v "$PWD:/src:ro" -v "$out:/reports" semgrep/semgrep semgrep scan --config p/default --metrics off --json --output /reports/semgrep.json /src/app /src/lib /src/proxy.ts >"$out/semgrep.log" 2>&1 || rc=$?
+          printf 'Semgrep process status: %s\n' "$rc"
+          rc=0
+          docker run --rm -v "$PWD:/repo:ro" -v "$out:/reports" zricethezav/gitleaks git /repo --redact=100 --report-format json --report-path /reports/gitleaks.json >"$out/gitleaks.log" 2>&1 || rc=$?
+          printf 'Gitleaks process status: %s\n' "$rc"
+          rc=0
+          docker run --rm -v "$PWD:/repo:ro" -v "$out:/reports" aquasec/trivy fs --scanners vuln,misconfig --skip-dirs node_modules --format json --output /reports/trivy.json /repo >"$out/trivy.log" 2>&1 || rc=$?
+          printf 'Trivy process status: %s\n' "$rc"
+          rc=0
+          docker run --rm -v "$PWD:/src:ro" ghcr.io/google/osv-scanner:latest scan source -r /src --format json >"$out/osv.json" 2>"$out/osv.log" || rc=$?
+          printf 'OSV process status: %s\n' "$rc"
+          python - "$out" <<'PY'
+          import sys,json,pathlib,collections
+          p=pathlib.Path(sys.argv[1])
+          failed=False
+          for name in ('semgrep','gitleaks','trivy','osv'):
               try:
-                  d=json.loads(pathlib.Path(name+'.json').read_text())
-                  if name=='trivy':
-                      print(name, 'vulnerabilities:', sum(len(x.get('Vulnerabilities') or []) for x in d.get(key,[])), 'misconfigurations:', sum(len(x.get('Misconfigurations') or []) for x in d.get(key,[])))
-                  elif name=='osv':
-                      print(name, 'vulnerabilities:', sum(len(p.get('vulnerabilities',[])) for r in d.get(key,[]) for p in r.get('packages',[])))
-                  else:
-                      print(name, 'findings:', len(d.get(key,[]) if key else d or []))
-              except Exception:
-                  print(name, 'report unavailable')
-          PY
-
-      - name: Severity breakdown (no source paths or secrets)
-        if: always()
-        run: |
-          python - <<'PY'
-          import json, collections
-          for name in ('semgrep','trivy','osv'):
-              try:
-                  d=json.load(open(name+'.json'))
+                  d=json.loads((p/(name+'.json')).read_text())
                   if name=='semgrep':
-                      c=collections.Counter(x.get('extra',{}).get('severity','UNKNOWN') for x in d['results'])
+                      counts=collections.Counter(x.get('extra',{}).get('severity','UNKNOWN') for x in d['results'])
+                      print(name,dict(counts),'scanner errors:',len(d.get('errors',[])))
+                      failed |= bool(counts or d.get('errors'))
+                  elif name=='gitleaks':
+                      if not isinstance(d,list): raise ValueError()
+                      print(name,'findings:',len(d))
+                      failed |= bool(d)
                   elif name=='trivy':
-                      c=collections.Counter(x.get('Severity','UNKNOWN') for r in d['Results'] for x in (r.get('Vulnerabilities') or []))
+                      counts=collections.Counter(x.get('Severity','UNKNOWN') for r in d['Results'] for x in (r.get('Vulnerabilities') or []))
+                      mis=collections.Counter(x.get('Severity','UNKNOWN') for r in d['Results'] for x in (r.get('Misconfigurations') or []))
+                      print(name,dict(counts),'configuration findings:',dict(mis))
+                      failed |= bool(counts.get('HIGH') or counts.get('CRITICAL') or mis.get('HIGH') or mis.get('CRITICAL'))
                   else:
-                      c=collections.Counter('with fix' if any(a.get('events') and any('fixed' in e for e in a['events']) for a in v.get('affected',[]) for a in a.get('ranges',[])) else 'fix not established' for r in d.get('results',[]) for p in r.get('packages',[]) for v in p.get('vulnerabilities',[]))
-                  print(name, dict(c))
-              except Exception as e:
-                  print(name, 'severity report unavailable', type(e).__name__)
+                      count=sum(len(x.get('vulnerabilities',[])) for r in d['results'] for x in r.get('packages',[]))
+                      print(name,'findings:',count)
+                      failed |= bool(count)
+              except Exception:
+                  print(name,'report unavailable or invalid')
+                  failed=True
+          sys.exit(int(failed))
           PY
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Install dependencies without lifecycle scripts
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Run existing security regression tests
-        run: npm run test:security
-      - name: npm audit severity and fix feasibility
-        if: always()
-        run: |
-          npm audit --json > /tmp/npm-audit.json || true
-          node -e 'const a=require("/tmp/npm-audit.json"); console.log(JSON.stringify(a.metadata?.vulnerabilities ?? {})); if(a.error) process.exit(1)'
-
-
-  remediate:
-    permissions:
-      contents: read
-      actions: read
+  isolated-validation:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16
@@ -95,6 +82,11 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+    env:
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/ci
+      STUDIO_AUTH_USERNAME: synthetic-audit
+      CI: 'true'
+      NEXT_TELEMETRY_DISABLED: '1'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -102,143 +94,116 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Establish existing lint baseline
+      - name: Install committed manifests without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: npm dependency gate
         shell: bash
         run: |
-          set -euo pipefail
-          cp package.json /tmp/studio-original-package.json
-          npm ci --ignore-scripts --no-audit --no-fund >/tmp/studio-install.log 2>&1
-          rc=0
-          npx --no-install eslint . --format json --output-file /tmp/studio-lint-before.json >/tmp/studio-lint-before.log 2>&1 || rc=$?
-          test "$rc" -le 1 && test -s /tmp/studio-lint-before.json
-      - name: Retrieve previously tested candidate
-        uses: actions/download-artifact@v4
-        with:
-          name: candidate-dependency-manifests
-          path: /tmp/studio-previous-candidate
-          run-id: 49363345795
-          github-token: ${{ github.token }}
-      - name: Validate candidate scope and align framework lint tooling
-        shell: bash
-        run: |
-          set -euo pipefail
-          node <<'JS'
-          const fs = require('node:fs');
-          const a = JSON.parse(fs.readFileSync('/tmp/studio-original-package.json'));
-          const b = JSON.parse(fs.readFileSync('/tmp/studio-previous-candidate/package.json'));
-          const deps = new Set(['dependencies','devDependencies']);
-          for (const k of new Set([...Object.keys(a),...Object.keys(b)])) {
-            if (!deps.has(k) && JSON.stringify(a[k]) !== JSON.stringify(b[k])) throw Error('Unexpected manifest metadata change');
-          }
-          for (const k of deps) {
-            if (JSON.stringify(Object.keys(a[k]||{}).sort()) !== JSON.stringify(Object.keys(b[k]||{}).sort())) throw Error('Unexpected dependency addition or removal');
-          }
-          if (b.dependencies.next !== '16.5.1' && b.dependencies.next !== '^16.5.1' && b.dependencies.next !== '~16.5.1') throw Error('Unexpected framework version');
-          JS
-          cp /tmp/studio-previous-candidate/package.json package.json
-          cp /tmp/studio-previous-candidate/package-lock.json package-lock.json
-          npm ci --ignore-scripts --no-audit --no-fund >/tmp/studio-install-candidate.log 2>&1
-          version="$(node -p "require('next/package.json').version")"
-          test "$version" = 16.5.1
-          npm install --save-dev --save-exact "eslint-config-next@$version" --ignore-scripts --no-audit --no-fund >/tmp/studio-align.log 2>&1
-          npm ci --ignore-scripts --no-audit --no-fund >/tmp/studio-install-aligned.log 2>&1
-      - name: Check for new lint errors
-        shell: bash
-        run: |
-          set -euo pipefail
-          rc=0
-          npx --no-install eslint . --format json --output-file /tmp/studio-lint-after.json >/tmp/studio-lint-after.log 2>&1 || rc=$?
-          test "$rc" -le 1 && test -s /tmp/studio-lint-after.json
-          node <<'JS'
-          const fs = require('node:fs');
-          function counts(p) {
-            const m = new Map();
-            for (const f of JSON.parse(fs.readFileSync(p))) for (const x of f.messages) {
-              if (x.severity !== 2) continue;
-              const k = JSON.stringify([f.filePath,x.ruleId,x.message]);
-              m.set(k,(m.get(k)||0)+1);
-            }
-            return m;
-          }
-          const a=counts('/tmp/studio-lint-before.json'), b=counts('/tmp/studio-lint-after.json');
-          const total=m=>[...m.values()].reduce((x,y)=>x+y,0);
-          let added=0;
-          for(const [k,n] of b) added+=Math.max(0,n-(a.get(k)||0));
-          console.log(JSON.stringify({baselineErrors:total(a),candidateErrors:total(b),newErrors:added}));
-          if(added) process.exit(1);
-          JS
+          npm audit --json >"$RUNNER_TEMP/studio-npm-audit.json" || true
+          node -e 'const a=require(process.env.RUNNER_TEMP+"/studio-npm-audit.json");const v=a.metadata?.vulnerabilities;if(!v||a.error)process.exit(1);console.log(JSON.stringify(v));if(v.high||v.critical)process.exit(1)'
       - name: Security regression tests
-        run: npm run test:security
-      - name: Type check
-        run: npx --no-install tsc --noEmit
-      - name: Production build with disposable PostgreSQL
-        env:
-          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/ci
-        run: npm run build
-      - name: Verify candidate manifest changes
+        shell: bash
         run: |
-          git diff --stat -- package.json package-lock.json
-          git diff --quiet -- package.json package-lock.json && echo 'No manifest changes' || echo 'Candidate manifests changed'
-      - name: Post-fix severity counts
+          rc=0
+          node --test tests/security-uploads.test.mjs tests/security-chat.test.mjs >"$RUNNER_TEMP/studio-tests.log" 2>&1 || rc=$?
+          grep -E '^# (tests|pass|fail|skipped) [0-9]+$' "$RUNNER_TEMP/studio-tests.log" || true
+          exit "$rc"
+      - name: Type and lint validation
+        shell: bash
+        run: |
+          npx --no-install tsc --noEmit >"$RUNNER_TEMP/studio-tsc.log" 2>&1 || { echo 'Type check failed'; exit 1; }
+          npx --no-install eslint . --quiet >"$RUNNER_TEMP/studio-lint.log" 2>&1 || { echo 'Lint check failed'; exit 1; }
+      - name: Prepare synthetic credentials and build
+        shell: bash
+        run: |
+          set -euo pipefail
+          hash="$(node -e 'const c=require("node:crypto");const s=c.randomBytes(16).toString("hex");console.log(["scrypt",s,c.scryptSync("SyntheticAuditPassphraseOnly",s,64,{N:131072,r:8,p:1,maxmem:256*1024*1024}).toString("hex")].join("$"))')"
+          echo "STUDIO_AUTH_PASSWORD_HASH=$hash" >> "$GITHUB_ENV"
+          STUDIO_AUTH_PASSWORD_HASH="$hash" npm run build >"$RUNNER_TEMP/studio-build.log" 2>&1 || { echo 'Build failed'; exit 1; }
+          echo 'Application build passed'
+      - name: Start app on a private Docker network with disposable database
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull node:22-bookworm >/dev/null
+          docker pull ghcr.io/zaproxy/zaproxy:stable >/dev/null
+          docker network create --internal studio-audit-net >/dev/null
+          docker network connect --alias audit-db studio-audit-net "${{ job.services.postgres.id }}"
+          docker run -d --name studio-audit-app --network studio-audit-net --workdir /app \
+            -v "$GITHUB_WORKSPACE:/app" \
+            -e DATABASE_URL=postgresql://ci:ci@audit-db:5432/ci \
+            -e STUDIO_AUTH_USERNAME -e STUDIO_AUTH_PASSWORD_HASH -e NEXT_TELEMETRY_DISABLED \
+            node:22-bookworm npm start -- --hostname 0.0.0.0 >/dev/null
+      - name: Isolated HTTP authentication, session and chat boundary checks
+        shell: bash
+        run: |
+          docker run --rm -i --network studio-audit-net node:22-bookworm node --input-type=module <<'JS'
+          const base='http://studio-audit-app:3000';
+          let stage='readiness';
+          const requireCheck=(v)=>{if(!v)throw Error('check failed');};
+          const call=(path,options={})=>fetch(base+path,{redirect:'manual',...options,signal:AbortSignal.timeout(15000)});
+          const loginHeaders={origin:base,'content-type':'application/x-www-form-urlencoded'};
+          const chatHeaders={origin:base,'content-type':'application/json'};
+          try {
+            let ready=false;
+            for(let n=0;n<40;n++){try{if((await call('/login')).status===200){ready=true;break;}}catch{}await new Promise(r=>setTimeout(r,1500));}
+            requireCheck(ready);
+            stage='unauthenticated access';
+            requireCheck((await call('/api/acuity/test')).status===401);
+            requireCheck([302,303,307,308].includes((await call('/')).status));
+            requireCheck((await call('/api/studio-chat',{method:'POST',headers:chatHeaders,body:'{"question":"Synthetic check"}'})).status===401);
+            stage='login origin validation';
+            requireCheck((await call('/api/auth/login',{method:'POST',headers:{...loginHeaders,origin:'http://invalid.test'},body:'username=synthetic-audit&password=wrong'})).status===403);
+            stage='invalid login';
+            let r=await call('/api/auth/login',{method:'POST',headers:loginHeaders,body:'username=synthetic-audit&password=wrong'});
+            requireCheck(r.status===303&&!r.headers.get('set-cookie')?.includes('__Host-studio_ops_session='));
+            stage='valid synthetic login';
+            r=await call('/api/auth/login',{method:'POST',headers:loginHeaders,body:'username=synthetic-audit&password=SyntheticAuditPassphraseOnly'});
+            const set=r.headers.get('set-cookie')||'';
+            requireCheck(r.status===303&&set.includes('__Host-studio_ops_session=')&&/httponly/i.test(set)&&/secure/i.test(set)&&/samesite=strict/i.test(set)&&/path=\//i.test(set));
+            const cookie=set.split(';')[0];
+            stage='authenticated route and response caching';
+            r=await call('/api/acuity/test',{headers:{cookie}});
+            requireCheck(r.status===500);
+            requireCheck(/no-store/i.test(r.headers.get('cache-control')||''));
+            stage='authenticated cross-origin and input rejection';
+            r=await call('/api/studio-chat',{method:'POST',headers:{...chatHeaders,cookie,origin:'http://invalid.test'},body:'{}'});
+            requireCheck(r.status===403);
+            r=await call('/api/studio-chat',{method:'POST',headers:{...chatHeaders,cookie},body:'null'});
+            requireCheck(r.status===400);
+            stage='logout and session invalidation';
+            r=await call('/api/auth/logout',{method:'POST',headers:{origin:base,cookie}});
+            requireCheck(r.status===303);
+            requireCheck((await call('/api/acuity/test',{headers:{cookie}})).status===401);
+            console.log('Synthetic HTTP authentication and session checks passed');
+          } catch {console.log('Isolated HTTP check failed at stage:',stage);process.exit(1);}
+          JS
+      - name: OWASP ZAP isolated active scan
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(docker inspect -f '{{.State.Running}}' studio-audit-app 2>/dev/null)" = true || { echo 'ZAP cannot run: isolated app not running'; exit 1; }
+          out="$RUNNER_TEMP/studio-zap"
+          mkdir -p "$out"
+          chmod 777 "$out"
+          rc=0
+          timeout 480s docker run --rm --network studio-audit-net -v "$out:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable zap-full-scan.py -t http://studio-audit-app:3000/login -m 1 -T 5 -J zap.json -I >"$out/zap.log" 2>&1 || rc=$?
+          python - "$out/zap.json" "$rc" <<'PY'
+          import sys,json,collections
+          try:
+              d=json.load(open(sys.argv[1]))
+              c=collections.Counter(str(a.get('riskcode','unknown')) for site in d['site'] for a in site.get('alerts',[]))
+              print('ZAP alert counts by risk code:',dict(c))
+              print('ZAP process status:',sys.argv[2])
+              sys.exit(int(sys.argv[2] not in ('0','1','2') or bool(c.get('3'))))
+          except (OSError,ValueError,KeyError):
+              print('ZAP report unavailable')
+              sys.exit(1)
+          PY
+      - name: Destroy isolated test containers
         if: always()
         run: |
-          npm audit --json > /tmp/post-audit.json || true
-          node -e 'const a=require("/tmp/post-audit.json"); if(a.error) throw Error("npm audit failed"); console.log(JSON.stringify(a.metadata?.vulnerabilities??{}))'
-          docker run --rm -v "$PWD:/repo" aquasec/trivy fs --scanners vuln --skip-dirs node_modules --format json --output /repo/post-trivy.json /repo
-          python -c 'import json,collections; print(dict(collections.Counter(v.get("Severity","UNKNOWN") for r in json.load(open("post-trivy.json")).get("Results",[]) for v in (r.get("Vulnerabilities") or []))))'
-      - name: Gate candidate npm audit
-        run: |
-          node -e 'const a=require("/tmp/post-audit.json"); const v=a.metadata?.vulnerabilities; if(!v || v.critical || v.high) process.exit(1)'
-      - name: Rescan aligned candidate with OSV
-        run: |
-          rc=0
-          docker run --rm -v "$PWD:/src" ghcr.io/google/osv-scanner:latest scan source -r /src --format json > /tmp/studio-osv.json 2>/tmp/studio-osv.log || rc=$?
-          test "$rc" -le 1
-          python -c 'import json; d=json.load(open("/tmp/studio-osv.json")); print("OSV findings:",sum(len(p.get("vulnerabilities",[])) for r in d["results"] for p in r.get("packages",[])))'
-      - name: Preserve candidate dependency manifests
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: validated-dependency-manifests
-          path: |
-            package.json
-            package-lock.json
-          retention-days: 7
-          if-no-files-found: error
-
-  persist-candidates:
-    needs: remediate
-    if: github.ref == 'refs/heads/security/oss-audit' && github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: true
-      - uses: actions/download-artifact@v4
-        with:
-          name: validated-dependency-manifests
-          path: /tmp/studio-ops-candidate
-      - name: Persist tested dependency manifests on audit branch only
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$GITHUB_REF" = refs/heads/security/oss-audit
-          for f in package.json package-lock.json; do
-            test -f "/tmp/studio-ops-candidate/$f"
-            test ! -L "/tmp/studio-ops-candidate/$f"
-            python -m json.tool "/tmp/studio-ops-candidate/$f" >/dev/null
-            cp -- "/tmp/studio-ops-candidate/$f" "$f"
-          done
-          git add -- package.json package-lock.json
-          if git diff --cached --quiet; then
-            echo 'No dependency manifest changes to persist'
-            exit 0
-          fi
-          git config user.name 'studio-ops-security-ci'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m 'Apply validated framework security updates'
-          git push origin HEAD:refs/heads/security/oss-audit
+          docker rm -f studio-audit-app >/dev/null 2>&1 || true
+          docker network disconnect studio-audit-net "${{ job.services.postgres.id }}" >/dev/null 2>&1 || true
+          docker network rm studio-audit-net >/dev/null 2>&1 || true
