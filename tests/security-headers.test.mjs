@@ -19,7 +19,7 @@ test('CSP is forwarded for rendering and sent with a fresh unpredictable respons
   assert.equal(forwarded.get('x-nonce'),nonce);
   assert.equal(forwarded.get('content-security-policy'),csp);
   assert.match(csp,/style-src-attr 'none'/);
-  assert.match(loginCookie.value,/^[a-f0-9]{64}$/);
+  assert.match(loginCookie.value,/^[a-p]{64}$/);
   assert.equal(loginCookie.name,'__Host-studio_ops_login_csrf');
   assert.equal(loginCookie.options.httpOnly,true);
   assert.equal(loginCookie.options.secure,true);
