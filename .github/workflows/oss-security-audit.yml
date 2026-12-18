@@ -69,6 +69,15 @@ jobs:
           p=pathlib.Path(sys.argv[1])
           failed=False
           triage={}
+          # OSV sometimes reports npm advisories as unpatched for SheetJS's
+          # official CDN release. Verify the exact installed version/source; only
+          # these two advisory IDs are outside its published affected ranges.
+          # https://github.com/advisories/GHSA-4r6h-8v6p-xvw6 (<0.19.3)
+          # https://github.com/advisories/GHSA-5pgg-2g8v-p4x9 (<0.20.2)
+          lock=json.loads(pathlib.Path('package-lock.json').read_text())
+          xlsx=[v for k,v in lock['packages'].items() if k=='node_modules/xlsx' or k.endswith('/node_modules/xlsx')]
+          known_cdn_xlsx=bool(xlsx) and all(v.get('version')=='0.20.3' and v.get('resolved')=='https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz' and v.get('integrity')=='sha512-oLDq3jw7AcLqKWH2AhCpVTZl8mf6X2YReP+Neh0SJUzV/BdZYjth94tG5toiMB1PPrYtxOCfaoUCkvtuH+3AJA==' for v in xlsx)
+          verified_xlsx_ids={'GHSA-4r6h-8v6p-xvw6','GHSA-5pgg-2g8v-p4x9'}
           for name in ('semgrep','gitleaks','trivy','osv'):
               try:
                   d=json.loads((p/(name+'.json')).read_text())
@@ -89,10 +98,19 @@ jobs:
                       failed |= bool(counts.get('HIGH') or counts.get('CRITICAL') or mis.get('HIGH') or mis.get('CRITICAL'))
                       triage[name]=[{ 'package':v.get('PkgName'), 'id':v.get('VulnerabilityID'), 'severity':v.get('Severity'), 'installed':v.get('InstalledVersion'), 'fixed':v.get('FixedVersion') } for r in d['Results'] for v in (r.get('Vulnerabilities') or [])]
                   else:
-                      count=sum(len(x.get('vulnerabilities',[])) for r in d['results'] for x in r.get('packages',[]))
-                      print(name,'findings:',count)
+                      count=0
+                      false_positives=0
+                      triage[name]=[]
+                      for r in d['results']:
+                          for x in r.get('packages',[]):
+                              pkg=x.get('package',{})
+                              for v in x.get('vulnerabilities',[]):
+                                  verified=(known_cdn_xlsx and pkg.get('name')=='xlsx' and pkg.get('version')=='0.20.3' and v.get('id') in verified_xlsx_ids)
+                                  false_positives+=int(verified)
+                                  count+=int(not verified)
+                                  triage[name].append({'package':pkg.get('name'),'version':pkg.get('version'),'id':v.get('id'),'verified_outside_affected_range':verified})
+                      print(name,'unresolved findings:',count,'verified out-of-range advisories:',false_positives)
                       failed |= bool(count)
-                      triage[name]=[{ 'package':x.get('package',{}).get('name'), 'version':x.get('package',{}).get('version'), 'ids':[v.get('id') for v in x.get('vulnerabilities',[])] } for r in d['results'] for x in r.get('packages',[]) if x.get('vulnerabilities')]
               except Exception:
                   print(name,'report unavailable or invalid')
                   failed=True
@@ -145,7 +163,7 @@ jobs:
         shell: bash
         run: |
           rc=0
-          node --test tests/security-uploads.test.mjs tests/security-chat.test.mjs >"$RUNNER_TEMP/studio-tests.log" 2>&1 || rc=$?
+          node --test tests/security-uploads.test.mjs tests/security-chat.test.mjs tests/security-bank-parsing.test.mjs tests/security-headers.test.mjs >"$RUNNER_TEMP/studio-tests.log" 2>&1 || rc=$?
           grep -E '^# (tests|pass|fail|skipped) [0-9]+$' "$RUNNER_TEMP/studio-tests.log" || true
           exit "$rc"
       - name: Type and lint validation
@@ -169,34 +187,51 @@ jobs:
           docker pull ghcr.io/zaproxy/zaproxy:stable >/dev/null
           docker network create --internal studio-audit-net >/dev/null
           docker network connect --alias audit-db studio-audit-net "${{ job.services.postgres.id }}"
-          docker run -d --name studio-audit-app --network studio-audit-net --workdir /app \
+          docker run -d --name studio-audit-app --hostname studio-audit-app --network studio-audit-net --workdir /app \
             -v "$GITHUB_WORKSPACE:/app" \
             -e DATABASE_URL=postgresql://ci:ci@audit-db:5432/ci \
             -e STUDIO_AUTH_USERNAME -e STUDIO_AUTH_PASSWORD_HASH -e NEXT_TELEMETRY_DISABLED \
-            node:22-bookworm npm start -- --hostname 0.0.0.0 >/dev/null
+            node:22-bookworm npm start -- --hostname studio-audit-app >/dev/null
       - name: Isolated HTTP authentication, session and chat boundary checks
         shell: bash
         run: |
           docker run --rm -i --network studio-audit-net node:22-bookworm node --input-type=module <<'JS'
+          import http from 'node:http';
           const base='http://studio-audit-app:3000';
-          const allowedOrigins=new Set(['http://studio-audit-app:3000','http://localhost:3000','http://0.0.0.0:3000','http://127.0.0.1:3000']);
+          const origin=base;
           let stage='readiness';
           const requireCheck=(v)=>{if(!v)throw Error('check failed');};
-          const call=(path,options={})=>fetch(base+path,{redirect:'manual',...options,headers:options.headers,signal:AbortSignal.timeout(15000)});
+          const call=(path,options={})=>new Promise((resolve,reject)=>{
+            const headers={host:new URL(base).host,'sec-fetch-site':'same-origin',...options.headers};
+            if(options.body!==undefined)headers['content-length']=Buffer.byteLength(options.body);
+            const req=http.request(base+path,{method:options.method??'GET',headers,timeout:15000},res=>{
+              const chunks=[];res.on('data',c=>chunks.push(c));res.on('error',reject);res.on('end',()=>{
+                const h=new Headers();for(let n=0;n<res.rawHeaders.length;n+=2)h.append(res.rawHeaders[n],res.rawHeaders[n+1]);
+                resolve(new Response([204,304].includes(res.statusCode)?null:Buffer.concat(chunks),{status:res.statusCode,headers:h}));
+              });
+            });
+            req.on('timeout',()=>req.destroy(Error('request timed out')));req.on('error',reject);req.end(options.body);
+          });
           try {
             let ready=false;
             for(let n=0;n<40;n++){try{if((await call('/login')).status===200){ready=true;break;}}catch{}await new Promise(r=>setTimeout(r,1500));}
             requireCheck(ready);
+            stage='browser response security';
+            const loginPage=await call('/login');
+            const csp=loginPage.headers.get('content-security-policy')||'';
+            const nonce=csp.match(/'nonce-([^']+)'/)?.[1];
+            requireCheck(Boolean(nonce)&&csp.includes("frame-ancestors 'none'")&&csp.includes("object-src 'none'"));
+            requireCheck(loginPage.headers.get('x-content-type-options')==='nosniff'&&!loginPage.headers.has('x-powered-by'));
+            const scripts=[...(await loginPage.text()).matchAll(/<script\\b([^>]*)>/gi)];
+            requireCheck(scripts.length>0&&scripts.every(x=>x[1].includes('nonce="'+nonce+'"')));
+            requireCheck(!(await call('/login')).headers.get('content-security-policy')?.includes("'nonce-"+nonce+"'"));
             stage='unauthenticated access';
             requireCheck((await call('/api/acuity/test')).status===401);
             const unauthenticated=await call('/');
             requireCheck([302,303,307,308].includes(unauthenticated.status));
-            // Next constructs its canonical origin from the server hostname. Test the
-            // exact same origin used by the isolated server's own login redirect.
             const location=unauthenticated.headers.get('location');
             requireCheck(Boolean(location));
-            const origin=new URL(location,base).origin;
-            requireCheck(allowedOrigins.has(origin));
+            requireCheck(new URL(location,base).origin===origin);
             const loginHeaders={origin,'content-type':'application/x-www-form-urlencoded'};
             const chatHeaders={origin,'content-type':'application/json'};
             requireCheck((await call('/api/studio-chat',{method:'POST',headers:chatHeaders,body:'{"question":"Synthetic check"}'})).status===401);

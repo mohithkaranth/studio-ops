@@ -13,6 +13,9 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+// A fresh CSP nonce is generated for every rendered request.
+export const dynamic = 'force-dynamic';
+
 export const metadata: Metadata = {
   title: "Tonehouse Studio Ops",
   description: "Tonehouse Studio Ops",

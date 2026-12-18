@@ -1,9 +1,26 @@
 import {NextResponse,type NextRequest} from 'next/server';
+import {randomBytes} from 'node:crypto';
 import {getStudioSession,sessionToken} from '@/lib/studio-auth';
 export async function proxy(request:NextRequest) {
   const path=request.nextUrl.pathname;
   const publicPath=path==='/login'||path==='/api/auth/login'||path==='/api/auth/logout'||path==='/favicon.ico';
+  const nonce=randomBytes(16).toString('base64');
+  const dev=process.env.NODE_ENV==='development';
+  const policy=[
+    "default-src 'self'",
+    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${dev?" 'unsafe-eval'":""}`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data:",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join('; ');
   const forwarded=new Headers(request.headers);
+  forwarded.set('x-nonce',nonce);
+  forwarded.set('Content-Security-Policy',policy);
   forwarded.set('x-studio-path',path+request.nextUrl.search);
   if(!publicPath) {
     let authenticated=false;
@@ -15,6 +32,7 @@ export async function proxy(request:NextRequest) {
     }
   }
   const response=NextResponse.next({request:{headers:forwarded}});
+  response.headers.set('Content-Security-Policy',policy);
   response.headers.set('Cache-Control','private, no-store');
   response.headers.set('X-Robots-Tag','noindex, nofollow, noarchive');
   response.headers.set('X-Content-Type-Options','nosniff');
