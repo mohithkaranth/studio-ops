@@ -1,5 +1,6 @@
 import {NextResponse,type NextRequest} from 'next/server';
 import {randomBytes} from 'node:crypto';
+import {LOGIN_CSRF_COOKIE,LOGIN_CSRF_SECONDS,loginCsrfCookie} from '@/lib/studio-csrf';
 import {getStudioSession,sessionToken} from '@/lib/studio-auth';
 export async function proxy(request:NextRequest) {
   const path=request.nextUrl.pathname;
@@ -9,7 +10,9 @@ export async function proxy(request:NextRequest) {
   const policy=[
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${dev?" 'unsafe-eval'":""}`,
-    "style-src 'self' 'unsafe-inline'",
+    `style-src 'self' 'nonce-${nonce}'`,
+    // Charts use style attributes; the public login form does not.
+    ...(path==='/login'?["style-src-attr 'none'"]:["style-src-attr 'unsafe-inline'"]),
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
     "connect-src 'self'",
@@ -21,6 +24,10 @@ export async function proxy(request:NextRequest) {
   const forwarded=new Headers(request.headers);
   forwarded.set('x-nonce',nonce);
   forwarded.set('Content-Security-Policy',policy);
+  forwarded.delete('x-studio-login-csrf');
+  const loginCsrf=path==='/login'&&request.method==='GET'
+    ? loginCsrfCookie(request.headers.get('cookie'))??randomBytes(32).toString('hex') : null;
+  if(loginCsrf)forwarded.set('x-studio-login-csrf',loginCsrf);
   forwarded.set('x-studio-path',path+request.nextUrl.search);
   if(!publicPath) {
     let authenticated=false;
@@ -32,6 +39,7 @@ export async function proxy(request:NextRequest) {
     }
   }
   const response=NextResponse.next({request:{headers:forwarded}});
+  if(loginCsrf)response.cookies.set(LOGIN_CSRF_COOKIE,loginCsrf,{httpOnly:true,secure:true,sameSite:'strict',path:'/',maxAge:LOGIN_CSRF_SECONDS});
   response.headers.set('Content-Security-Policy',policy);
   response.headers.set('Cache-Control','private, no-store');
   response.headers.set('X-Robots-Tag','noindex, nofollow, noarchive');

@@ -163,7 +163,7 @@ jobs:
         shell: bash
         run: |
           rc=0
-          node --test tests/security-ai-boundaries.test.mjs tests/security-bank-parsing.test.mjs tests/security-headers.test.mjs tests/security-chat.test.mjs tests/security-uploads.test.mjs tests/studio-auth.test.mjs tests/studio-chat-dates.test.mjs tests/studio-chat-reports.test.mjs tests/studio-chat-data.test.mjs >"$RUNNER_TEMP/studio-tests.log" 2>&1 || rc=$?
+          node --test tests/security-ai-boundaries.test.mjs tests/security-bank-parsing.test.mjs tests/security-headers.test.mjs tests/security-origin.test.mjs tests/security-chat.test.mjs tests/security-uploads.test.mjs tests/studio-auth.test.mjs tests/studio-chat-dates.test.mjs tests/studio-chat-reports.test.mjs tests/studio-chat-data.test.mjs >"$RUNNER_TEMP/studio-tests.log" 2>&1 || rc=$?
           grep -E '^# (tests|pass|fail|skipped) [0-9]+$' "$RUNNER_TEMP/studio-tests.log" || true
           exit "$rc"
       - name: Type and lint validation
@@ -230,8 +230,15 @@ jobs:
             const nonce=csp.match(/'nonce-([^']+)'/)?.[1];
             requireCheck(Boolean(nonce)&&csp.includes("frame-ancestors 'none'")&&csp.includes("object-src 'none'"));
             requireCheck(loginPage.headers.get('x-content-type-options')==='nosniff'&&!loginPage.headers.has('x-powered-by'));
-            const scripts=[...(await loginPage.text()).matchAll(/<script\\b([^>]*)>/gi)];
+            const loginMarkup=await loginPage.text();
+            const scripts=[...loginMarkup.matchAll(/<script\b([^>]*)>/gi)];
             requireCheck(scripts.length>0&&scripts.every(x=>x[1].includes('nonce="'+nonce+'"')));
+            requireCheck(csp.includes("style-src-attr 'none'")&&csp.includes("style-src 'self' 'nonce-"+nonce+"'"));
+            const csrfInput=[...loginMarkup.matchAll(/<input\b([^>]*)>/gi)].find(x=>x[1].includes('name="csrf_token"'));
+            const csrf=csrfInput?.[1].match(/value="([a-f0-9]{64})"/)?.[1];
+            const csrfSet=loginPage.headers.getSetCookie().find(value=>value.startsWith('__Host-studio_ops_login_csrf='));
+            requireCheck(Boolean(csrf&&csrfSet)&&csrfSet.startsWith('__Host-studio_ops_login_csrf='+csrf+';')&&/httponly/i.test(csrfSet)&&/secure/i.test(csrfSet)&&/samesite=strict/i.test(csrfSet));
+            const csrfCookie=csrfSet.split(';')[0];
             requireCheck(!(await call('/login')).headers.get('content-security-policy')?.includes("'nonce-"+nonce+"'"));
             stage='unauthenticated access';
             requireCheck((await call('/api/acuity/test')).status===401);
@@ -240,21 +247,25 @@ jobs:
             const location=unauthenticated.headers.get('location');
             requireCheck(Boolean(location));
             requireCheck(new URL(location,base).origin===origin);
-            const loginHeaders={origin,'content-type':'application/x-www-form-urlencoded'};
+            const loginHeaders={origin,cookie:csrfCookie,'content-type':'application/x-www-form-urlencoded'};
+            const loginBody=(password,token=csrf)=>new URLSearchParams({username:'synthetic-audit',password,csrf_token:token}).toString();
             const chatHeaders={origin,'content-type':'application/json'};
             requireCheck((await call('/api/studio-chat',{method:'POST',headers:chatHeaders,body:'{"question":"Synthetic check"}'})).status===401);
             stage='login origin validation';
-            requireCheck((await call('/api/auth/login',{method:'POST',headers:{...loginHeaders,origin:'http://invalid.test'},body:'username=synthetic-audit&password=wrong'})).status===403);
-            requireCheck((await call('/api/auth/login',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:'username=synthetic-audit&password=wrong'})).status===403);
-            requireCheck((await call('/api/auth/login',{method:'POST',headers:{...loginHeaders,'sec-fetch-site':'cross-site'},body:'username=synthetic-audit&password=wrong'})).status===403);
+            requireCheck((await call('/api/auth/login',{method:'POST',headers:{...loginHeaders,origin:'http://invalid.test'},body:loginBody('wrong')})).status===403);
+            requireCheck((await call('/api/auth/login',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:loginBody('wrong')})).status===403);
+            requireCheck((await call('/api/auth/login',{method:'POST',headers:{...loginHeaders,'sec-fetch-site':'cross-site'},body:loginBody('wrong')})).status===403);
+            stage='login token validation';
+            const rejected=await call('/api/auth/login',{method:'POST',headers:loginHeaders,body:loginBody('wrong','b'.repeat(64))});
+            requireCheck(rejected.status===303&&new URL(rejected.headers.get('location'),base).searchParams.get('error')==='expired'&&!rejected.headers.getSetCookie().some(value=>value.startsWith('__Host-studio_ops_session=')));
             stage='invalid login';
-            let r=await call('/api/auth/login',{method:'POST',headers:loginHeaders,body:'username=synthetic-audit&password=wrong'});
+            let r=await call('/api/auth/login',{method:'POST',headers:loginHeaders,body:loginBody('wrong')});
             console.log('Invalid login response status:',r.status);
-            requireCheck(r.status===303&&!r.headers.get('set-cookie')?.includes('__Host-studio_ops_session='));
-            requireCheck(new URL(r.headers.get('location'),base).searchParams.get('error')==='invalid');
+            requireCheck(r.status===303&&!r.headers.getSetCookie().some(value=>value.startsWith('__Host-studio_ops_session=')));
+            requireCheck(new URL(r.headers.get('location'),base).origin===origin&&new URL(r.headers.get('location'),base).searchParams.get('error')==='invalid');
             stage='valid synthetic login';
-            r=await call('/api/auth/login',{method:'POST',headers:loginHeaders,body:'username=synthetic-audit&password=SyntheticAuditPassphraseOnly'});
-            const set=r.headers.get('set-cookie')||'';
+            r=await call('/api/auth/login',{method:'POST',headers:loginHeaders,body:loginBody('SyntheticAuditPassphraseOnly')});
+            const set=r.headers.getSetCookie().find(value=>value.startsWith('__Host-studio_ops_session='))||'';
             requireCheck(r.status===303&&set.includes('__Host-studio_ops_session=')&&/httponly/i.test(set)&&/secure/i.test(set)&&/samesite=strict/i.test(set)&&/path=\//i.test(set));
             const cookie=set.split(';')[0];
             stage='authenticated route and response caching';
@@ -267,6 +278,7 @@ jobs:
             r=await call('/api/studio-chat',{method:'POST',headers:{...chatHeaders,cookie},body:'null'});
             requireCheck(r.status===400);
             stage='logout and session invalidation';
+            requireCheck((await call('/api/auth/logout',{method:'POST',headers:{origin:'http://invalid.test',cookie}})).status===403);
             r=await call('/api/auth/logout',{method:'POST',headers:{origin,cookie}});
             requireCheck(r.status===303);
             requireCheck((await call('/api/acuity/test',{headers:{cookie}})).status===401);

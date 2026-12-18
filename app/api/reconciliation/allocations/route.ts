@@ -1,3 +1,4 @@
+import {sameStudioOrigin} from '@/lib/studio-origin';
 import {authorizeApiRequest} from '@/lib/studio-auth-request';
 import { saveBankAllocation, releaseBankAllocation } from "@/lib/bank-allocations";
 import { sgdCents } from "@/lib/stripe/reconciliation-model";
@@ -6,7 +7,7 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 async function change(request: Request, release: boolean) {
-  if (request.headers.get('origin') !== new URL(request.url).origin) return Response.json({ error: "Open this action in Studio Ops." }, { status: 403 });
+  if (!sameStudioOrigin(request)) return Response.json({ error: "Open this action in Studio Ops." }, { status: 403 });
   try {
     const body = await request.json();
     if (!/^\d+$/.test(String(body.transactionId)) || !/^\d+$/.test(String(body.appointmentId))) throw new Error("Enter valid bank and booking IDs.");

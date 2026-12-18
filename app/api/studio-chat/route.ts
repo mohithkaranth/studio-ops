@@ -1,3 +1,4 @@
+import {sameStudioOrigin} from '@/lib/studio-origin';
 import {authorizeApiRequest} from '@/lib/studio-auth-request';
 import { answerStudioQuestion, normalizeChatHistory } from './agent';
 export const dynamic = 'force-dynamic';
@@ -8,7 +9,7 @@ const reply = (error: string, status: number) => Response.json({error}, {status,
 
 export async function POST(request: Request) {
   const denied=await authorizeApiRequest(request,true);if(denied)return denied;
-  if (request.headers.get('origin') !== new URL(request.url).origin) return reply('Open Studio Chat in Studio Ops.',403);
+  if (!sameStudioOrigin(request)) return reply('Open Studio Chat in Studio Ops.',403);
   if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') return reply('Send a JSON request.',415);
   if (Number(request.headers.get('content-length') ?? 0) > MAX_CHAT_BYTES) return reply('The chat request is too large.',413);
   let body: unknown;

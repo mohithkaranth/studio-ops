@@ -1,3 +1,4 @@
+import {sameStudioOrigin} from '@/lib/studio-origin';
 import {authorizeApiRequest} from '@/lib/studio-auth-request';
 import { getBankHistory, backfillBankMonth } from "@/lib/bank-reconciliation-history";
 
@@ -27,7 +28,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const denied=await authorizeApiRequest(request,true);if(denied)return denied;
 
-  if (request.headers.get('origin') !== new URL(request.url).origin) return Response.json({ error: "Open the history check in Studio Ops." }, { status: 403 });
+  if (!sameStudioOrigin(request)) return Response.json({ error: "Open the history check in Studio Ops." }, { status: 403 });
   try {
     const { year, month } = period(await request.json());
     return Response.json(await backfillBankMonth(year, month));

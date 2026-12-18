@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {loadTs} from './ts-loader.mjs';
-let forwarded;
+let forwarded,loginCookie;
 const {proxy}=loadTs('proxy.ts',{
   'next/server':{NextResponse:{
-    next:({request})=>{forwarded=request.headers;return new Response(null)},
+    next:({request})=>{forwarded=request.headers;return Object.assign(new Response(null),{cookies:{set:(name,value,options)=>{loginCookie={name,value,options};}}})},
     json:(body,options)=>Response.json(body,options),
     redirect:(url)=>Response.redirect(url,307)
   }},
@@ -18,6 +18,13 @@ test('CSP is forwarded for rendering and sent with a fresh unpredictable respons
   assert.notEqual(nonce,'untrusted');
   assert.equal(forwarded.get('x-nonce'),nonce);
   assert.equal(forwarded.get('content-security-policy'),csp);
+  assert.match(csp,/style-src-attr 'none'/);
+  assert.match(loginCookie.value,/^[a-f0-9]{64}$/);
+  assert.equal(loginCookie.name,'__Host-studio_ops_login_csrf');
+  assert.equal(loginCookie.options.httpOnly,true);
+  assert.equal(loginCookie.options.secure,true);
+  assert.equal(loginCookie.options.sameSite,'strict');
+  assert.equal(forwarded.get('x-studio-login-csrf'),loginCookie.value);
   assert.match(csp,/object-src 'none'/);
   assert.match(csp,/frame-ancestors 'none'/);
   assert.match(csp,/form-action 'self'/);
