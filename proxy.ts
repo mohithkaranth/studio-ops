@@ -1,6 +1,6 @@
 import {NextResponse,type NextRequest} from 'next/server';
 import {randomBytes} from 'node:crypto';
-import {LOGIN_CSRF_COOKIE,LOGIN_CSRF_SECONDS,loginCsrfCookie} from '@/lib/studio-csrf';
+import {LOGIN_CSRF_COOKIE,LOGIN_CSRF_SECONDS,loginCsrfCookie,newLoginCsrf} from '@/lib/studio-csrf';
 import {getStudioSession,sessionToken} from '@/lib/studio-auth';
 export async function proxy(request:NextRequest) {
   const path=request.nextUrl.pathname;
@@ -26,7 +26,7 @@ export async function proxy(request:NextRequest) {
   forwarded.set('Content-Security-Policy',policy);
   forwarded.delete('x-studio-login-csrf');
   const loginCsrf=path==='/login'&&request.method==='GET'
-    ? loginCsrfCookie(request.headers.get('cookie'))??randomBytes(32).toString('hex') : null;
+    ? loginCsrfCookie(request.headers.get('cookie'))??newLoginCsrf() : null;
   if(loginCsrf)forwarded.set('x-studio-login-csrf',loginCsrf);
   forwarded.set('x-studio-path',path+request.nextUrl.search);
   if(!publicPath) {

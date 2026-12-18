@@ -235,7 +235,7 @@ jobs:
             requireCheck(scripts.length>0&&scripts.every(x=>x[1].includes('nonce="'+nonce+'"')));
             requireCheck(csp.includes("style-src-attr 'none'")&&csp.includes("style-src 'self' 'nonce-"+nonce+"'"));
             const csrfInput=[...loginMarkup.matchAll(/<input\b([^>]*)>/gi)].find(x=>x[1].includes('name="csrf_token"'));
-            const csrf=csrfInput?.[1].match(/value="([a-f0-9]{64})"/)?.[1];
+            const csrf=csrfInput?.[1].match(/value="([a-p]{64})"/)?.[1];
             const csrfSet=loginPage.headers.getSetCookie().find(value=>value.startsWith('__Host-studio_ops_login_csrf='));
             requireCheck(Boolean(csrf&&csrfSet)&&csrfSet.startsWith('__Host-studio_ops_login_csrf='+csrf+';')&&/httponly/i.test(csrfSet)&&/secure/i.test(csrfSet)&&/samesite=strict/i.test(csrfSet));
             const csrfCookie=csrfSet.split(';')[0];
@@ -305,8 +305,8 @@ jobs:
               print('ZAP alert counts by risk code:',dict(c))
               print('ZAP process status:',sys.argv[2])
               with open(sys.argv[3],'w') as f:
-                  json.dump([{ 'pluginid':a.get('pluginid'), 'alert':a.get('alert'), 'riskcode':a.get('riskcode') } for site in d['site'] for a in site.get('alerts',[])],f)
-              sys.exit(int(sys.argv[2] not in ('0','1','2') or bool(c.get('3'))))
+                  json.dump([{ 'pluginid':a.get('pluginid'), 'alert':a.get('alert'), 'riskcode':a.get('riskcode'), 'instances':[{k:i.get(k) for k in ('uri','param','evidence','attack')} for i in a.get('instances',[])] if str(a.get('riskcode')) in ('2','3') else [] } for site in d['site'] for a in site.get('alerts',[])],f)
+              sys.exit(int(sys.argv[2] not in ('0','1','2') or bool(c.get('3') or c.get('2'))))
           except (OSError,ValueError,KeyError):
               print('ZAP report unavailable')
               sys.exit(1)
