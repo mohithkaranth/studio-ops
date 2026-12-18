@@ -45,7 +45,7 @@ function singaporeDay(value: string) {
 function bookingReference(text: string, id: string) {
   if (!/^\d+$/.test(id)) return false;
   // Compare complete digit sequences so references are never interpreted as regex patterns.
-  return (text.match(/\d+/g) ?? []).includes(id);
+  return text.match(/\d+/g)?.some(reference => reference === id) ?? false;
 }
 function dayDifference(from: string, to: string) {
   return Math.round((Date.parse(to) - Date.parse(from)) / 86400000);

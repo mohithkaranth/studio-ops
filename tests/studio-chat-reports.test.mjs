@@ -17,7 +17,7 @@ test('validated client and general reports finish without per-row investigation 
     for(const name of ['find_customer_contacts','get_customer_analytics','get_client_booking_report','query_studio_report']) {
       let modelCalls=0,toolCalls=0;
       globalThis.fetch=async()=>{modelCalls++;return Response.json({status:'completed',output:[{type:'function_call',name,call_id:'report',arguments:'{}'}]});};
-      const {answerStudioQuestion}=loadTs('app/api/studio-chat/agent.ts',{'./studio-tools':{studioTools:[],runStudioTool:async()=>{toolCalls++;return {data:{report:{answer:'January to September 2026',table}},sources:[]};}}});
+      const {answerStudioQuestion}=loadTs('app/api/studio-chat/agent.ts',{'./studio-tools':{studioTools:[],StudioToolInputError:class extends Error {},runStudioTool:async()=>{toolCalls++;return {data:{report:{answer:'January to September 2026',table}},sources:[]};}},'@/lib/stripe/payment-lookup':{stripeReferencesInQuestion:()=>[],lookupStripePayment:()=>{throw new Error('Unexpected live payment lookup in synthetic test');}}});
       const result=await answerStudioQuestion('yes get their revenue and show a table',[]);
       assert.equal(modelCalls,1);assert.equal(toolCalls,1);
       assert.deepEqual(result.table,table);assert.equal(result.answer,'January to September 2026');

@@ -163,14 +163,22 @@ jobs:
         shell: bash
         run: |
           rc=0
-          node --test tests/security-uploads.test.mjs tests/security-chat.test.mjs tests/security-bank-parsing.test.mjs tests/security-headers.test.mjs >"$RUNNER_TEMP/studio-tests.log" 2>&1 || rc=$?
+          node --test tests/security-ai-boundaries.test.mjs tests/security-bank-parsing.test.mjs tests/security-headers.test.mjs tests/security-chat.test.mjs tests/security-uploads.test.mjs tests/studio-auth.test.mjs tests/studio-chat-dates.test.mjs tests/studio-chat-reports.test.mjs tests/studio-chat-data.test.mjs >"$RUNNER_TEMP/studio-tests.log" 2>&1 || rc=$?
           grep -E '^# (tests|pass|fail|skipped) [0-9]+$' "$RUNNER_TEMP/studio-tests.log" || true
           exit "$rc"
       - name: Type and lint validation
         shell: bash
         run: |
-          npx --no-install tsc --noEmit >"$RUNNER_TEMP/studio-tsc.log" 2>&1 || { echo 'Type check failed'; exit 1; }
-          npx --no-install eslint . --quiet >"$RUNNER_TEMP/studio-lint.log" 2>&1 || { echo 'Lint check failed'; exit 1; }
+          emit_encrypted_diagnostic () {
+            local input="$1"
+            local label="$2"
+            printf '%s\n' "$STUDIO_AUDIT_TRIAGE_CERT" > "$RUNNER_TEMP/triage-cert.pem"
+            openssl cms -encrypt -binary -aes-256-cbc -outform DER -in "$input" -out "$RUNNER_TEMP/triage-diagnostic.cms" "$RUNNER_TEMP/triage-cert.pem"
+            printf 'ENCRYPTED_%s_TRIAGE_V1:' "$label"; base64 -w0 "$RUNNER_TEMP/triage-diagnostic.cms"; echo
+            rm -f "$RUNNER_TEMP/triage-cert.pem" "$RUNNER_TEMP/triage-diagnostic.cms"
+          }
+          npx --no-install tsc --noEmit >"$RUNNER_TEMP/studio-tsc.log" 2>&1 || { echo 'Type check failed'; emit_encrypted_diagnostic "$RUNNER_TEMP/studio-tsc.log" TSC; exit 1; }
+          npx --no-install eslint . --quiet >"$RUNNER_TEMP/studio-lint.log" 2>&1 || { echo 'Lint check failed'; emit_encrypted_diagnostic "$RUNNER_TEMP/studio-lint.log" LINT; exit 1; }
       - name: Prepare synthetic credentials and build
         shell: bash
         run: |
@@ -237,6 +245,8 @@ jobs:
             requireCheck((await call('/api/studio-chat',{method:'POST',headers:chatHeaders,body:'{"question":"Synthetic check"}'})).status===401);
             stage='login origin validation';
             requireCheck((await call('/api/auth/login',{method:'POST',headers:{...loginHeaders,origin:'http://invalid.test'},body:'username=synthetic-audit&password=wrong'})).status===403);
+            requireCheck((await call('/api/auth/login',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:'username=synthetic-audit&password=wrong'})).status===403);
+            requireCheck((await call('/api/auth/login',{method:'POST',headers:{...loginHeaders,'sec-fetch-site':'cross-site'},body:'username=synthetic-audit&password=wrong'})).status===403);
             stage='invalid login';
             let r=await call('/api/auth/login',{method:'POST',headers:loginHeaders,body:'username=synthetic-audit&password=wrong'});
             console.log('Invalid login response status:',r.status);
