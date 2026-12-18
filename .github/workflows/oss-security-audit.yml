@@ -8,6 +8,33 @@ permissions:
 concurrency:
   group: studio-ops-security-${{ github.ref }}
   cancel-in-progress: true
+env:
+  STUDIO_AUDIT_TRIAGE_CERT: |
+    -----BEGIN CERTIFICATE-----
+    MIIEPzCCAqegAwIBAgIUBJEt6SoH0FCa+7Y5dl4tNk1CtPUwDQYJKoZIhvcNAQEL
+    BQAwLzEtMCsGA1UEAwwkU3R1ZGlvIE9wcyB0ZW1wb3Jhcnkgc2VjdXJpdHkgdHJp
+    YWdlMB4XDTI2MTIxODAxMDIxN1oXDTI2MTIyNTAxMDIxN1owLzEtMCsGA1UEAwwk
+    U3R1ZGlvIE9wcyB0ZW1wb3Jhcnkgc2VjdXJpdHkgdHJpYWdlMIIBojANBgkqhkiG
+    9w0BAQEFAAOCAY8AMIIBigKCAYEAxPKeQST+ucAJvJcRdPvtW4eNYdvYXZznzoU/
+    yztQsuAdCGAfv2L9/4B9VaIjoXbWfBCVwKu31YVbO48XN7BU0FhUtpOuPjJnBcUs
+    k+Brel47+HFq0X5NG56A5dPdrwAgQHdD4xyI2mROAClA92X3mYijay227eOqRdLi
+    7rZx1cjhfc6Lo4JtJjVBGYNr8gB1rUfv4o4/zMcCW5dOsvkIOVzdp4W/RshUnjsu
+    qRfF2ZM0n9/UJZ5AzvtIK9U/wUQrP7M6A1kPJeH/8mXZyw5zAeLlQBXHWz0zaZXs
+    T7hbBdHd0MYYOW4sQAhE1dK6XLK1tWRfiuiFuTv1CjmxE0keF7WMQcFgbtKcB/F+
+    j4Q0kDvLRcw0Bq7HtYidwfKSlOlp7A+hxca+MqJyuB459hzIU0X+LNKcWQHRHEMa
+    YkalH0qH8XdDoj/ldTySBXmlAWobn9rw6LogH2gEwGvZj7R79YZIo8TwpvfhWkfy
+    nKUwLnpO36BiRqCuczQoro2NrRS1AgMBAAGjUzBRMB0GA1UdDgQWBBQAARo/lkly
+    r52x1kdoYU/3Pnh+bDAfBgNVHSMEGDAWgBQAARo/lklyr52x1kdoYU/3Pnh+bDAP
+    BgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQBuDidvxconBkRTup/a
+    ysfHYiguSDyn0gKD/NDoO0zQ2BgtEy5Cy7jnwJqHEHQQOAMn5XygAMOFfd5WaROh
+    MbtN9sG0J5ZHWRQBE1Maz7c+KTSfH7CLoWgHAGi9xtcxZLmMbacEBtxEgxTDyecG
+    BwDmy3p3syiD9ifS6qV8PRdOsE7g78Z84SVq/INQ1PoHRU1qxkwVNnjhJaZLoiYz
+    4HUHGLvRU+ot5LiUZ4P5xt++8WVSPatoJGQMFCCBQhyRVkdBZBrVr7/HVjYqElTj
+    DFJZnGLlHcDEMIk1GETgjIycka2sC8wx2J0VW4c2L1broL4EzHeMjhoeigxYk4Q5
+    0ZNWLgp/Qw08EsBcnZCJ6af8iBQX8b5IVvT5t39NqPoBUum9tELS4qdZaM0xo8ak
+    7x384hias8WPBI8wQZ5R2q5n+84Py7vgZWpzP5oPNajr4LT2QMBfYEtsZAOrsACA
+    IO8pQGttbVs6emQFHhUcAN8yAsdNhIMBtzLqwYXOD7K/2s4=
+    -----END CERTIFICATE-----
 jobs:
   static-audit:
     runs-on: ubuntu-latest
@@ -36,10 +63,12 @@ jobs:
           rc=0
           docker run --rm -v "$PWD:/src:ro" ghcr.io/google/osv-scanner:latest scan source -r /src --format json >"$out/osv.json" 2>"$out/osv.log" || rc=$?
           printf 'OSV process status: %s\n' "$rc"
-          python - "$out" <<'PY'
+          scan_status=0
+          python - "$out" <<'PY' || scan_status=$?
           import sys,json,pathlib,collections
           p=pathlib.Path(sys.argv[1])
           failed=False
+          triage={}
           for name in ('semgrep','gitleaks','trivy','osv'):
               try:
                   d=json.loads((p/(name+'.json')).read_text())
@@ -47,24 +76,35 @@ jobs:
                       counts=collections.Counter(x.get('extra',{}).get('severity','UNKNOWN') for x in d['results'])
                       print(name,dict(counts),'scanner errors:',len(d.get('errors',[])))
                       failed |= bool(counts or d.get('errors'))
+                      triage[name]=[{ 'rule':x.get('check_id'), 'path':x.get('path'), 'line':x.get('start',{}).get('line'), 'severity':x.get('extra',{}).get('severity') } for x in d['results']]
                   elif name=='gitleaks':
                       if not isinstance(d,list): raise ValueError()
                       print(name,'findings:',len(d))
                       failed |= bool(d)
+                      triage[name]={'number_of_findings':len(d)}
                   elif name=='trivy':
                       counts=collections.Counter(x.get('Severity','UNKNOWN') for r in d['Results'] for x in (r.get('Vulnerabilities') or []))
                       mis=collections.Counter(x.get('Severity','UNKNOWN') for r in d['Results'] for x in (r.get('Misconfigurations') or []))
                       print(name,dict(counts),'configuration findings:',dict(mis))
                       failed |= bool(counts.get('HIGH') or counts.get('CRITICAL') or mis.get('HIGH') or mis.get('CRITICAL'))
+                      triage[name]=[{ 'package':v.get('PkgName'), 'id':v.get('VulnerabilityID'), 'severity':v.get('Severity'), 'installed':v.get('InstalledVersion'), 'fixed':v.get('FixedVersion') } for r in d['Results'] for v in (r.get('Vulnerabilities') or [])]
                   else:
                       count=sum(len(x.get('vulnerabilities',[])) for r in d['results'] for x in r.get('packages',[]))
                       print(name,'findings:',count)
                       failed |= bool(count)
+                      triage[name]=[{ 'package':x.get('package',{}).get('name'), 'version':x.get('package',{}).get('version'), 'ids':[v.get('id') for v in x.get('vulnerabilities',[])] } for r in d['results'] for x in r.get('packages',[]) if x.get('vulnerabilities')]
               except Exception:
                   print(name,'report unavailable or invalid')
                   failed=True
+                  triage[name]={'report_unavailable':True}
+          (p/'triage.json').write_text(json.dumps(triage))
           sys.exit(int(failed))
           PY
+          printf '%s\n' "$STUDIO_AUDIT_TRIAGE_CERT" > "$out/triage-cert.pem"
+          openssl cms -encrypt -binary -aes-256-cbc -outform DER -in "$out/triage.json" -out "$out/triage.cms" "$out/triage-cert.pem"
+          printf 'ENCRYPTED_STATIC_TRIAGE_V1:'; base64 -w0 "$out/triage.cms"; echo
+          rm -f "$out/triage.json" "$out/triage.cms" "$out/triage-cert.pem"
+          exit "$scan_status"
   isolated-validation:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -139,19 +179,26 @@ jobs:
         run: |
           docker run --rm -i --network studio-audit-net node:22-bookworm node --input-type=module <<'JS'
           const base='http://studio-audit-app:3000';
-          const origin='http://localhost:3000';
+          const allowedOrigins=new Set(['http://studio-audit-app:3000','http://localhost:3000','http://0.0.0.0:3000','http://127.0.0.1:3000']);
           let stage='readiness';
           const requireCheck=(v)=>{if(!v)throw Error('check failed');};
-          const call=(path,options={})=>fetch(base+path,{redirect:'manual',...options,headers:{host:'localhost:3000',...options.headers},signal:AbortSignal.timeout(15000)});
-          const loginHeaders={origin,'content-type':'application/x-www-form-urlencoded'};
-          const chatHeaders={origin,'content-type':'application/json'};
+          const call=(path,options={})=>fetch(base+path,{redirect:'manual',...options,headers:options.headers,signal:AbortSignal.timeout(15000)});
           try {
             let ready=false;
             for(let n=0;n<40;n++){try{if((await call('/login')).status===200){ready=true;break;}}catch{}await new Promise(r=>setTimeout(r,1500));}
             requireCheck(ready);
             stage='unauthenticated access';
             requireCheck((await call('/api/acuity/test')).status===401);
-            requireCheck([302,303,307,308].includes((await call('/')).status));
+            const unauthenticated=await call('/');
+            requireCheck([302,303,307,308].includes(unauthenticated.status));
+            // Next constructs its canonical origin from the server hostname. Test the
+            // exact same origin used by the isolated server's own login redirect.
+            const location=unauthenticated.headers.get('location');
+            requireCheck(Boolean(location));
+            const origin=new URL(location,base).origin;
+            requireCheck(allowedOrigins.has(origin));
+            const loginHeaders={origin,'content-type':'application/x-www-form-urlencoded'};
+            const chatHeaders={origin,'content-type':'application/json'};
             requireCheck((await call('/api/studio-chat',{method:'POST',headers:chatHeaders,body:'{"question":"Synthetic check"}'})).status===401);
             stage='login origin validation';
             requireCheck((await call('/api/auth/login',{method:'POST',headers:{...loginHeaders,origin:'http://invalid.test'},body:'username=synthetic-audit&password=wrong'})).status===403);
@@ -192,18 +239,28 @@ jobs:
           chmod 777 "$out"
           rc=0
           timeout 480s docker run --rm --network studio-audit-net -v "$out:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable zap-full-scan.py -t http://studio-audit-app:3000/login -m 1 -T 5 -J zap.json -I >"$out/zap.log" 2>&1 || rc=$?
-          python - "$out/zap.json" "$rc" <<'PY'
+          scan_status=0
+          python - "$out/zap.json" "$rc" "$out/triage.json" <<'PY' || scan_status=$?
           import sys,json,collections
           try:
               d=json.load(open(sys.argv[1]))
               c=collections.Counter(str(a.get('riskcode','unknown')) for site in d['site'] for a in site.get('alerts',[]))
               print('ZAP alert counts by risk code:',dict(c))
               print('ZAP process status:',sys.argv[2])
+              with open(sys.argv[3],'w') as f:
+                  json.dump([{ 'pluginid':a.get('pluginid'), 'alert':a.get('alert'), 'riskcode':a.get('riskcode') } for site in d['site'] for a in site.get('alerts',[])],f)
               sys.exit(int(sys.argv[2] not in ('0','1','2') or bool(c.get('3'))))
           except (OSError,ValueError,KeyError):
               print('ZAP report unavailable')
               sys.exit(1)
           PY
+          if [ -f "$out/triage.json" ]; then
+            printf '%s\n' "$STUDIO_AUDIT_TRIAGE_CERT" > "$out/triage-cert.pem"
+            openssl cms -encrypt -binary -aes-256-cbc -outform DER -in "$out/triage.json" -out "$out/triage.cms" "$out/triage-cert.pem"
+            printf 'ENCRYPTED_ZAP_TRIAGE_V1:'; base64 -w0 "$out/triage.cms"; echo
+            rm -f "$out/triage.json" "$out/triage.cms" "$out/triage-cert.pem"
+          fi
+          exit "$scan_status"
       - name: Destroy isolated test containers
         if: always()
         run: |
