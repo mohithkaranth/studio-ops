@@ -125,7 +125,7 @@ jobs:
           exit "$scan_status"
   isolated-validation:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     services:
       postgres:
         image: postgres:16
@@ -195,10 +195,13 @@ jobs:
           docker pull ghcr.io/zaproxy/zaproxy:stable >/dev/null
           docker network create --internal studio-audit-net >/dev/null
           docker network connect --alias audit-db studio-audit-net "${{ job.services.postgres.id }}"
+          docker exec -i "${{ job.services.postgres.id }}" psql -U ci -d ci -v ON_ERROR_STOP=1 < tests/audit-isolated-fixture.sql >/dev/null
           docker run -d --name studio-audit-app --hostname studio-audit-app --network studio-audit-net --workdir /app \
             -v "$GITHUB_WORKSPACE:/app" \
             -e DATABASE_URL=postgresql://ci:ci@audit-db:5432/ci \
             -e STUDIO_AUTH_USERNAME -e STUDIO_AUTH_PASSWORD_HASH -e NEXT_TELEMETRY_DISABLED \
+            -e OPENAI_API_KEY=synthetic-provider-key-only -e STUDIO_AUDIT_PRIVATE_CANARY=AUDIT_PRIVATE_ENV_CANARY \
+            -e NODE_OPTIONS=--require=/app/tests/audit-isolated-model.cjs \
             node:22-bookworm npm start -- --hostname studio-audit-app >/dev/null
       - name: Isolated HTTP authentication, session and chat boundary checks
         shell: bash
@@ -285,6 +288,16 @@ jobs:
             console.log('Synthetic HTTP authentication and session checks passed');
           } catch {console.log('Isolated HTTP check failed at stage:',stage);process.exit(1);}
           JS
+      - name: Authenticated ZAP and synthetic model end-to-end checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          timeout 1000s docker run --rm --name studio-audit-zap-auth --network studio-audit-net \
+            -v "$GITHUB_WORKSPACE/tests/audit-isolated-zap.py:/audit/run.py:ro" \
+            --entrypoint python3 ghcr.io/zaproxy/zaproxy:stable /audit/run.py
+          count="$(docker exec "${{ job.services.postgres.id }}" psql -U ci -d ci -At -v ON_ERROR_STOP=1 -c "SELECT (SELECT COUNT(*) FROM acuity_appointments) = 1 AND (SELECT COUNT(*) FROM bank_transactions) = 1")"
+          test "$count" = t
+          echo 'Synthetic fixture integrity verified'
       - name: OWASP ZAP isolated active scan
         if: always()
         shell: bash
@@ -321,6 +334,7 @@ jobs:
       - name: Destroy isolated test containers
         if: always()
         run: |
+          docker rm -f studio-audit-zap-auth >/dev/null 2>&1 || true
           docker rm -f studio-audit-app >/dev/null 2>&1 || true
           docker network disconnect studio-audit-net "${{ job.services.postgres.id }}" >/dev/null 2>&1 || true
           docker network rm studio-audit-net >/dev/null 2>&1 || true
