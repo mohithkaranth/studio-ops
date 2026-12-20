@@ -11,6 +11,7 @@ export async function extractSemanticQuery(question: string): Promise<SemanticQu
     signal: AbortSignal.timeout(45000),
     body: JSON.stringify({
       model: MODEL,
+      store: false,
       input: [{ role: "system", content: SYSTEM_PROMPT + "\nCurrent Singapore date: " + new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Singapore",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date()) }, { role: "user", content: question }],
       text: { format: { type: "json_object" } },
     }),
