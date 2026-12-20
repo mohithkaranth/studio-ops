@@ -121,11 +121,16 @@ try:
     for path,method,body in paths:
         stage='authenticated scan target '+path
         hdr={'Origin':BASE,'Content-Type':'application/json'} if body else {}
-        check(request(path,method,body,hdr,True)[0]==200)
+        stage='authenticated proxy seed '+path
+        seed_status=request(path,method,body,{**hdr,'Cookie':cookie},True)[0]
+        print('Authenticated proxy seed status:',seed_status)
+        check(seed_status==200)
         args={'url':BASE+path,'recurse':'false','inScopeOnly':'true','contextId':context_id,'method':method}
         if body: args['postData']=body
+        stage='active scan start '+path
         sid=api('ascan','action','scan',**args)['scan']
         wait_for(lambda:int(api('ascan','view','status',scanId=sid)['status'])==100,240)
+        stage='active scan coverage '+path
         ids=api('ascan','view','messagesIds',scanId=sid)['messagesIds']
         check(len(ids)>0)
         # Require proof the active scanner actually sent an authenticated request
@@ -138,7 +143,7 @@ try:
             if cookie in req and re.match(r'HTTP/\S+ 200\b',resp) and req.startswith(method+' '):
                 found=True
                 break
-        check(found and request(path,method,body,hdr,True)[0]==200)
+        check(found and request(path,method,body,{**hdr,'Cookie':cookie},True)[0]==200)
         print('Authenticated active scan verified:',path,'requests:',len(ids))
     stage='authenticated ZAP report gate'
     wait_for(lambda:int(api('pscan','view','recordsToScan')['recordsToScan'])==0,90)
