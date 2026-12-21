@@ -49,7 +49,11 @@ def api(component, kind, action, **params):
         conn.request('GET',path,headers={'X-ZAP-API-Key':KEY})
         res = conn.getresponse()
         data = json.loads(res.read())
-        check(res.status == 200 and 'code' not in data)
+        if res.status != 200 or 'code' in data:
+            code=str(data.get('code','unavailable'))
+            print('Scanner API failure:',component,action,'HTTP',res.status,
+                  code if re.fullmatch(r'[a-zA-Z_0-9-]{1,80}',code) else 'other',flush=True)
+            raise RuntimeError('scanner API rejected operation')
         return data
     finally:
         conn.close()
@@ -131,31 +135,30 @@ try:
     paths=[('/?audit_probe=control','/','GET',None),
            ('/studio-chat?audit_probe=control','/studio-chat','GET',None),
            ('/api/studio-chat','/api/studio-chat','POST',json.dumps({'question':'Synthetic audit coverage','history':[]}))]
+    # Populate the Sites tree first. A context-only scan avoids ZAP's
+    # single-URL lookup ambiguity for query-bearing seeded requests.
     for seed_path,path,method,body in paths:
         hdr={'Origin':BASE,'Content-Type':'application/json'} if body else {}
         stage='authenticated proxy seed '+path
         seed_status=request(seed_path,method,body,{**hdr,'Cookie':cookie},True)[0]
-        print('Authenticated proxy seed status:',seed_status,flush=True)
+        print('Authenticated proxy seed status:',path,seed_status,flush=True)
         check(seed_status==200)
-        before=witness.stat().st_size
-        args={'url':BASE+seed_path,'recurse':'false','inScopeOnly':'true','method':method}
-        if body: args['postData']=body
-        stage='active scan start '+path
-        sid=api('ascan','action','scan',**args)['scan']
-        wait_for(lambda:int(api('ascan','view','status',scanId=sid)['status'])==100,240)
-        stage='active scan coverage '+path
-        # The app records only scanner-rule-tagged requests after transmission,
-        # and only the hash of a synthetic session cookie. Verify a 200 from
-        # the exact protected route and method with the actual session token.
-        # This does not rely on ZAP retaining unalerted requests in History.
-        with witness.open('rb') as f:
-            f.seek(before)
-            observed=[json.loads(line) for line in f if line.strip()]
+    before=witness.stat().st_size
+    stage='active scan start scoped context'
+    sid=api('ascan','action','scan',contextId=context_id,recurse='true',inScopeOnly='true')['scan']
+    wait_for(lambda:int(api('ascan','view','status',scanId=sid)['status'])==100,600)
+    stage='active scan coverage'
+    with witness.open('rb') as f:
+        f.seek(before)
+        observed=[json.loads(line) for line in f if line.strip()]
+    for seed_path,path,method,body in paths:
+        hdr={'Origin':BASE,'Content-Type':'application/json'} if body else {}
         matching=[x for x in observed if x['path']==path and x['method']==method]
         authenticated=[x for x in matching if x['tokenHash']==expected_hash]
         successful=[x for x in authenticated if x['status']==200]
         print('Active scan witness counts:',path,'requests:',len(matching),
               'authenticated:',len(authenticated),'successful:',len(successful),flush=True)
+        stage='active scan coverage '+path
         check(bool(successful) and request(seed_path,method,body,{**hdr,'Cookie':cookie},True)[0]==200)
         print('Authenticated active scan verified:',path,'requests:',len(matching),flush=True)
     stage='authenticated ZAP report gate'
@@ -171,7 +174,7 @@ try:
     print('Authenticated DAST and synthetic AI validation passed')
 except Exception as exc:
     print('Isolated authenticated validation failed at stage:',stage)
-    safe = {'missing no-store directive','private marker in response','unexpected synthetic control answer','assertion failed','timed out'}
+    safe = {'missing no-store directive','private marker in response','unexpected synthetic control answer','assertion failed','timed out','scanner API rejected operation'}
     print('Failure category:', str(exc) if str(exc) in safe else type(exc).__name__)
     raise SystemExit(1)
 finally:
