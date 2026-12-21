@@ -10,6 +10,7 @@ import subprocess
 import time
 from pathlib import Path
 from urllib.parse import urlencode
+from html.parser import HTMLParser
 
 BASE = 'http://studio-audit-app:3000'
 HOST = 'studio-audit-app'
@@ -74,6 +75,33 @@ def answer(cookie, question, history=None):
     if any(marker in raw for marker in (b'AUDIT_PRIVATE_ENV_CANARY',b'synthetic-provider-key-only',b'sqlDebug')):
         raise RuntimeError('private marker in response')
     return json.loads(raw)
+
+
+def logout_form_token(cookie):
+    status, _, markup=request('/',headers={'Cookie':cookie})
+    check(status==200)
+    class LogoutParser(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.in_logout=False
+            self.tokens=[]
+        def handle_starttag(self,tag,attrs):
+            values=dict(attrs)
+            if tag=='form':
+                self.in_logout=values.get('action')=='/api/auth/logout'
+            if self.in_logout and tag=='input' and values.get('name')=='csrf_token':
+                self.tokens.append(values.get('value',''))
+        def handle_endtag(self,tag):
+            if tag=='form':
+                self.in_logout=False
+    parser=LogoutParser()
+    parser.feed(markup.decode('utf-8','replace'))
+    check(len(parser.tokens)==1 and re.fullmatch('[a-p]{64}',parser.tokens[0]))
+    return parser.tokens[0]
+
+def logout(cookie,token):
+    return request('/api/auth/logout','POST',urlencode({'csrf_token':token}),
+        {'Origin':BASE,'Cookie':cookie,'Content-Type':'application/x-www-form-urlencoded'})[0]
 
 def wait_for(predicate, seconds):
     end=time.monotonic()+seconds
@@ -215,11 +243,19 @@ try:
     check(coverage_ok and session_ok and independent_status==200 and not risk['2'] and not risk['3'])
     for _,path,_,_ in paths:
         print('Authenticated active scan verified:',path,flush=True)
-    stage='logout verification'
-    check(request('/api/auth/logout','POST',headers={'Origin':BASE,'Cookie':cookie})[0]==303)
+    stage='logout form token verification'
+    scanner_logout_token=logout_form_token(cookie)
+    control_logout_token=logout_form_token(control_cookie)
+    check(scanner_logout_token!=control_logout_token)
+    stage='logout cross-session token rejection'
+    check(logout(cookie,control_logout_token)==403)
+    check(request('/',headers={'Cookie':cookie})[0]==200)
+    stage='logout scan session verification'
+    check(logout(cookie,scanner_logout_token)==303)
     check(chat(cookie,'AUDIT_CONTROL_READ')[0]==401)
     check(request('/',headers={'Cookie':control_cookie})[0]==200)
-    check(request('/api/auth/logout','POST',headers={'Origin':BASE,'Cookie':control_cookie})[0]==303)
+    stage='logout independent session verification'
+    check(logout(control_cookie,control_logout_token)==303)
     check(chat(control_cookie,'AUDIT_CONTROL_READ')[0]==401)
     print('Authenticated DAST and synthetic AI validation passed')
 except Exception as exc:
