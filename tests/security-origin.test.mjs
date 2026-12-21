@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {loadTs} from './ts-loader.mjs';
 const {sameStudioOrigin,studioRequestOrigin}=loadTs('lib/studio-origin.ts');
-const {validLoginCsrf,newLoginCsrf}=loadTs('lib/studio-csrf.ts');
+const {validLoginCsrf,newLoginCsrf,logoutCsrfToken,validLogoutCsrf}=loadTs('lib/studio-csrf.ts');
 const req=(host,origin,extra={})=>new Request('http://localhost:3000/api/auth/login',{method:'POST',headers:{host,origin,...extra}});
 test('browser host remains the expected origin when Next rewrites an internal route URL',()=>{
   const request=req('studio.example:3000','http://studio.example:3000',{'x-forwarded-host':'other.example'});
@@ -28,4 +28,14 @@ test('generated login tokens retain 256 random bits in an alphabet without numer
   const tokens=Array.from({length:100},()=>newLoginCsrf());
   assert.equal(new Set(tokens).size,100);
   assert.ok(tokens.every(token=>/^[a-p]{64}$/.test(token)));
+});
+
+test('logout token is domain separated, session bound and validated strictly',()=>{
+  const a='a'.repeat(64), b='b'.repeat(64), token=logoutCsrfToken(a);
+  assert.ok(/^[a-p]{64}$/.test(token));
+  assert.notEqual(token,a);
+  assert.equal(logoutCsrfToken(a),token);
+  assert.notEqual(logoutCsrfToken(b),token);
+  assert.equal(validLogoutCsrf(a,token),true);
+  for(const [session,form] of [[b,token],[null,token],['not a session',token],[a,null],[a,''],[a,'a'],[a,a],[a,{}]])assert.equal(validLogoutCsrf(session,form),false);
 });

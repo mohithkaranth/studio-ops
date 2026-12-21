@@ -285,9 +285,27 @@ jobs:
             requireCheck(r.status===403);
             r=await call('/api/studio-chat',{method:'POST',headers:{...chatHeaders,cookie},body:'null'});
             requireCheck(r.status===400);
+            stage='logout form token coverage';
+            let logoutToken;
+            for(const path of ['/','/studio-chat']){
+              const page=await call(path,{headers:{cookie}});
+              requireCheck(page.status===200);
+              const markup=await page.text();
+              const form=markup.match(/<form\b[^>]*action="\/api\/auth\/logout"[^>]*>[\s\S]*?<\/form>/i)?.[0];
+              const input=[...(form||'').matchAll(/<input\b([^>]*)>/gi)].find(x=>x[1].includes('name="csrf_token"'));
+              const token=input?.[1].match(/value="([a-p]{64})"/)?.[1];
+              requireCheck(Boolean(token)&&(!logoutToken||token===logoutToken));
+              logoutToken=token;
+            }
+            const logoutHeaders={origin,cookie,'content-type':'application/x-www-form-urlencoded'};
+            const logoutBody=(token)=>new URLSearchParams({csrf_token:token}).toString();
             stage='logout and session invalidation';
-            requireCheck((await call('/api/auth/logout',{method:'POST',headers:{origin:'http://invalid.test',cookie}})).status===403);
-            r=await call('/api/auth/logout',{method:'POST',headers:{origin,cookie}});
+            requireCheck((await call('/api/auth/logout',{method:'POST',headers:{...logoutHeaders,origin:'http://invalid.test'},body:logoutBody(logoutToken)})).status===403);
+            requireCheck((await call('/api/auth/logout',{method:'POST',headers:logoutHeaders,body:''})).status===403);
+            requireCheck((await call('/api/auth/logout',{method:'POST',headers:logoutHeaders,body:logoutBody('z'.repeat(64))})).status===403);
+            requireCheck((await call('/api/auth/logout',{method:'POST',headers:logoutHeaders,body:logoutBody(logoutToken)+'&'+logoutBody(logoutToken)})).status===403);
+            requireCheck((await call('/api/studio-chat',{headers:{cookie}})).status===200);
+            r=await call('/api/auth/logout',{method:'POST',headers:logoutHeaders,body:logoutBody(logoutToken)});
             requireCheck(r.status===303);
             requireCheck((await call('/api/acuity/test',{headers:{cookie}})).status===401);
             console.log('Synthetic HTTP authentication and session checks passed');
