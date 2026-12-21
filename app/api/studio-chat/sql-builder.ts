@@ -11,6 +11,30 @@ type SqlParts = { where: string[]; params: (string | number)[] };
 
 const ACUITY_REPORT_TIME_ZONE = "Asia/Singapore";
 
+// Treat the normalized semantic query as untrusted at the SQL boundary too.
+function assertAllowedQuery(query: SemanticQuery) {
+  if (!query || !Object.hasOwn(semanticModel, query.domain)) throw new Error("Unsupported report domain");
+  const model = semanticModel[query.domain];
+  if (!Array.isArray(query.metrics) || query.metrics.some(name => typeof name !== "string" || !Object.hasOwn(model.metrics, name))) {
+    throw new Error("Unsupported report metric");
+  }
+  if (query.dimensions !== undefined && (!Array.isArray(query.dimensions) || query.dimensions.some(name => typeof name !== "string" || !Object.hasOwn(model.dimensions, name)))) {
+    throw new Error("Unsupported report dimension");
+  }
+  if (query.rowLimit !== undefined && (!Number.isInteger(query.rowLimit) || query.rowLimit < 0 || query.rowLimit > 100)) {
+    throw new Error("Unsupported report limit");
+  }
+  if (query.orderBy && query.orderBy.direction !== "asc" && query.orderBy.direction !== "desc") {
+    throw new Error("Unsupported sort direction");
+  }
+}
+
+function sortDirection(direction: "asc" | "desc") {
+  if (direction === "asc") return "ASC";
+  if (direction === "desc") return "DESC";
+  throw new Error("Unsupported sort direction");
+}
+
 function runUnsafe(queryText: string, params: (string | number)[]): BuiltQuery {
   const query = sql.unsafe(queryText, params) as unknown as BuiltQuery;
   query.debugSql = { sql: queryText, params: [...params] };
@@ -18,6 +42,7 @@ function runUnsafe(queryText: string, params: (string | number)[]): BuiltQuery {
 }
 
 export function buildAggregateQuery(query: SemanticQuery): BuiltQuery {
+  assertAllowedQuery(query);
   const model = semanticModel[query.domain];
   const dimensions = query.dimensions ?? [];
   const select: string[] = [];
@@ -34,6 +59,7 @@ export function buildAggregateQuery(query: SemanticQuery): BuiltQuery {
 }
 
 export function buildRowsQuery(query: SemanticQuery): BuiltQuery {
+  assertAllowedQuery(query);
   if (!query.rowLimit) throw new Error("Rows query requires a LIMIT");
   const model = semanticModel[query.domain];
   const parts = buildWhere(query);
@@ -43,6 +69,7 @@ export function buildRowsQuery(query: SemanticQuery): BuiltQuery {
 }
 
 export function buildRowSummaryQuery(query: SemanticQuery): BuiltQuery {
+  assertAllowedQuery(query);
   if (query.domain === "acuity") {
     const parts = buildWhere(query);
     return runUnsafe(`SELECT COUNT(*) AS total_count FROM acuity_appointments${whereSql(parts.where)}`, parts.params);
@@ -146,7 +173,7 @@ function isTemporalDateBasis(dateBasis: DateBasis): boolean {
 
 
 function aggregateOrderBy(query: SemanticQuery, dimensions: string[]): string {
-  if (query.orderBy?.field && query.metrics.includes(query.orderBy.field)) return ` ORDER BY ${query.orderBy.field} ${query.orderBy.direction.toUpperCase()}`;
+  if (query.orderBy?.field && query.metrics.includes(query.orderBy.field)) return ` ORDER BY ${query.orderBy.field} ${sortDirection(query.orderBy.direction)}`;
   if (dimensions.length) return ` ORDER BY ${dimensions.map((_, i) => i + 1).join(", ")}`;
   return "";
 }
@@ -158,7 +185,14 @@ function aggregateLimit(query: SemanticQuery, params: (string | number)[]): stri
 }
 
 function rowOrderBy(query: SemanticQuery): string {
-  if (query.orderBy?.field && /^[a-z_][a-z0-9_]*$/i.test(query.orderBy.field)) return ` ORDER BY ${query.orderBy.field} ${query.orderBy.direction.toUpperCase()}, id DESC`;
+  if (query.orderBy?.field) {
+    const model = semanticModel[query.domain];
+    const rowFields = model.rowFields.map(field => field.match(/\s+AS\s+([a-z_][a-z0-9_]*)$/i)?.[1] ?? field);
+    if (!/^[a-z_][a-z0-9_]*$/i.test(query.orderBy.field) || ![...rowFields, ...model.allowedDateBases, "id"].includes(query.orderBy.field)) {
+      throw new Error("Unsupported sort field");
+    }
+    return ` ORDER BY ${query.orderBy.field} ${sortDirection(query.orderBy.direction)}, id DESC`;
+  }
   const orderDate = selectedDateBasis(query);
   return ` ORDER BY ${orderDate} DESC, id DESC`;
 }

@@ -16,7 +16,7 @@ const navItems = [
   { href: "/reconciliation/unsettled", label: "↳ Unsettled" },
 ];
 
-function NavLinks({ onClick }: { onClick?: () => void }) {
+function NavLinks({ onClick, logoutCsrf }: { onClick?: () => void; logoutCsrf: string | null }) {
   return (
     <nav className="flex flex-col gap-1 px-4 py-4">
       {navItems.map((item) => (
@@ -30,12 +30,12 @@ function NavLinks({ onClick }: { onClick?: () => void }) {
         </Link>
       ))}
       <Link href="/account/password" onClick={onClick} className="mt-6 border-t border-zinc-800 px-3 pt-4 pb-2 text-sm text-zinc-400 hover:text-zinc-100">Change password</Link>
-      <form action="/api/auth/logout" method="post"><button className="w-full rounded-md px-3 py-2 text-left text-sm text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100">Sign out</button></form>
+      {logoutCsrf && <form action="/api/auth/logout" method="post"><input type="hidden" name="csrf_token" value={logoutCsrf}/><button className="w-full rounded-md px-3 py-2 text-left text-sm text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100">Sign out</button></form>}
     </nav>
   );
 }
 
-export default function Sidebar() {
+export default function Sidebar({logoutCsrf}:{logoutCsrf:string|null}) {
   const [open, setOpen] = useState(false);
 
   return (
@@ -80,7 +80,7 @@ export default function Sidebar() {
               </button>
             </div>
 
-            <NavLinks onClick={() => setOpen(false)} />
+            <NavLinks logoutCsrf={logoutCsrf} onClick={() => setOpen(false)} />
           </aside>
         </div>
       ) : null}
@@ -93,7 +93,7 @@ export default function Sidebar() {
           </p>
         </div>
 
-        <NavLinks />
+        <NavLinks logoutCsrf={logoutCsrf} />
       </aside>
     </>
   );

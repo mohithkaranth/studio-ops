@@ -43,7 +43,9 @@ function singaporeDay(value: string) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Singapore", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(value));
 }
 function bookingReference(text: string, id: string) {
-  return /^\d+$/.test(id) && new RegExp("(^|[^0-9])" + id + "([^0-9]|$)").test(text);
+  if (!/^\d+$/.test(id)) return false;
+  // Compare complete digit sequences so references are never interpreted as regex patterns.
+  return text.match(/\d+/g)?.some(reference => reference === id) ?? false;
 }
 function dayDifference(from: string, to: string) {
   return Math.round((Date.parse(to) - Date.parse(from)) / 86400000);

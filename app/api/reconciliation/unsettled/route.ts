@@ -1,3 +1,4 @@
+import {sameStudioOrigin} from '@/lib/studio-origin';
 import {authorizeApiRequest} from '@/lib/studio-auth-request';
 import { getSavedUnsettledYear, loadReconciliationMonth } from '@/lib/reconciliation-cache';
 export const runtime = 'nodejs';
@@ -18,7 +19,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const denied=await authorizeApiRequest(request,true);if(denied)return denied;
 
-  if (request.headers.get('origin') !== new URL(request.url).origin) return Response.json({ error: 'Open Unsettled in Studio Ops.' }, { status: 403 });
+  if (!sameStudioOrigin(request)) return Response.json({ error: 'Open Unsettled in Studio Ops.' }, { status: 403 });
   try {
     const body = await request.json();
     if (!validYear(body.year)) return Response.json({ error: 'Choose an available year.' }, { status: 400 });

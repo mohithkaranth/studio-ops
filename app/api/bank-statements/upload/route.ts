@@ -152,8 +152,9 @@ function extractAccountDetails(accountDetails: string) {
     account_name = account_name.replace(account_number, "");
   }
 
-  if (currency) {
-    account_name = account_name.replace(new RegExp(`\\b${currency}\\b$`), "");
+  const trailingCurrency = account_name.match(/\b[A-Z]{3}\b$/)?.[0];
+  if (trailingCurrency === currency) {
+    account_name = account_name.slice(0, -currency.length);
   }
 
   account_name = cleanCell(account_name);

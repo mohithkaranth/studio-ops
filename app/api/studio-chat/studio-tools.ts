@@ -21,6 +21,8 @@ import {isComparisonQuery} from './semantic-query';
 export type EvidenceLink = { label: string; href: string };
 export type ToolResult = { data: unknown; sources: EvidenceLink[] };
 type Args = Record<string, unknown>;
+// Only explicitly written validation messages may be returned to the model.
+export class StudioToolInputError extends Error {}
 const nullableString = { type: ['string', 'null'] };
 function tool(name: string, description: string, properties: Record<string, unknown>) {
   return { type: 'function', name, description, strict: true, parameters: { type: 'object', properties, required: Object.keys(properties), additionalProperties: false } };
@@ -51,32 +53,34 @@ export const studioTools = [
 
 function date(value: unknown) {
   if (value === null || value === undefined) return null;
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || new Date(value).toISOString().slice(0,10) !== value) throw new Error('Use valid YYYY-MM-DD dates.');
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || new Date(value).toISOString().slice(0,10) !== value) throw new StudioToolInputError('Use valid YYYY-MM-DD dates.');
   return value;
 }
 function range(args: Args) {
   const start = date(args.startDate), end = date(args.endDateExclusive);
-  if (start && end && start >= end) throw new Error('The end date must be after the start date.');
+  if (start && end && start >= end) throw new StudioToolInputError('The end date must be after the start date.');
   return { start, end };
 }
 function pattern(value: string) {
   const terms = value.toLowerCase().match(/[a-z0-9]+/g) ?? [];
-  if (!terms.length || value.length > 200) throw new Error('Use a short payer or client name.');
+  if (!terms.length || value.length > 200) throw new StudioToolInputError('Use a short payer or client name.');
   return '%' + terms.join('%') + '%';
 }
 
 export async function runStudioTool(name: string, args: Args): Promise<ToolResult> {
+  if (!studioTools.some(tool => tool.name === name)) throw new StudioToolInputError('Unknown studio tool.');
+  if (!args || typeof args !== 'object' || Array.isArray(args)) throw new StudioToolInputError('Invalid studio tool arguments.');
   if(name==='get_stripe_payment') {
-    if(typeof args.reference!=='string')throw new Error('Supply a Stripe payment ID or link.');
+    if(typeof args.reference!=='string')throw new StudioToolInputError('Supply a Stripe payment ID or link.');
     const data=await lookupStripePayment(args.reference);
     return {data,sources:data.dashboardUrl?[{label:'View Stripe payment',href:data.dashboardUrl}]:[]};
   }
   if(name==='find_acuity_packages') {
-    if(args.search!==null && typeof args.search!=='string') throw new Error('Use a customer, product or code search.');
+    if(args.search!==null && typeof args.search!=='string') throw new StudioToolInputError('Use a customer, product or code search.');
     return {data:await findAcuityPackages(args.search as string|null),sources:[{label:'Saved Acuity package data · refresh',href:'/acuity-sync'}]};
   }
   if(name==='find_customer_contacts') {
-    if(typeof args.search!=='string'||!['customers','bookings','both'].includes(String(args.source))) throw new Error('Choose a customer search and contact source.');
+    if(typeof args.search!=='string'||!['customers','bookings','both'].includes(String(args.source))) throw new StudioToolInputError('Choose a customer search and contact source.');
     const result=await findCustomerContacts(args.search,args.source as 'customers'|'bookings'|'both');
     const table:ReportTable={columns:[{key:'name',label:'Name',format:'text'},{key:'email',label:'Email(s) on record',format:'text'},{key:'phone',label:'Saved phone',format:'text'},{key:'normalized',label:'Phone with country code',format:'text'},{key:'storedNormalized',label:'Customer normalized phone',format:'text'},{key:'source',label:'Source',format:'text'}],rows:result.contacts.map(row=>({name:row.name,email:row.email,phone:row.phone,normalized:row.normalized_phone?'+'+row.normalized_phone:null,storedNormalized:row.saved_normalized_phone,source:row.source}))};
     return {data:{...result,report:{answer:`Customer contact lookup: ${args.search}\nChecked ${result.customer_records} matching customer records and ${result.booking_records} matching booking contacts. Showing ${result.contacts.length} of ${result.contact_count} distinct contact records.\n\n${result.phones.length?`Distinct phones found: ${result.phones.map(phone=>'+'+phone).join(', ')}.`:'No phone number was found in these saved matching records.'}\n${result.saved_customer_phones.length?`Phones present in customer records: ${result.saved_customer_phones.map(phone=>'+'+phone).join(', ')}.`:''}\n\nDifferent contact records are shown separately; shared names or secondary emails do not establish that they are the same person.`,table}},sources:result.contacts.filter(row=>row.source==='Booking contact').slice(0,20).map(row=>({label:`${row.name} · contact on booking ${row.id}`,href:`/acuity/appointments/${row.id}`}))};
@@ -90,8 +94,8 @@ export async function runStudioTool(name: string, args: Args): Promise<ToolResul
     const averageBookings = args.averageBookings === null ? 2 : Number(args.averageBookings);
     const inactiveMonths = args.inactiveMonths === null ? 3 : Number(args.inactiveMonths);
     const minimumLifetimeBookings = args.minimumLifetimeBookings === null ? 10 : Number(args.minimumLifetimeBookings);
-    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(fromMonth) || !/^\d{4}-(0[1-9]|1[0-2])$/.test(toMonth) || fromMonth>toMonth || toMonth>month(-4)) throw new Error('Choose valid analysis months ending at least 3 complete months before the current month.');
-    if (!Number.isFinite(averageBookings)||averageBookings<1||![3,6,9,12].includes(inactiveMonths)||!Number.isInteger(minimumLifetimeBookings)||minimumLifetimeBookings<1) throw new Error('Use a minimum average of at least 1, inactivity of 3/6/9/12 months and a positive whole-number minimum lifetime count.');
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(fromMonth) || !/^\d{4}-(0[1-9]|1[0-2])$/.test(toMonth) || fromMonth>toMonth || toMonth>month(-4)) throw new StudioToolInputError('Choose valid analysis months ending at least 3 complete months before the current month.');
+    if (!Number.isFinite(averageBookings)||averageBookings<1||![3,6,9,12].includes(inactiveMonths)||!Number.isInteger(minimumLifetimeBookings)||minimumLifetimeBookings<1) throw new StudioToolInputError('Use a minimum average of at least 1, inactivity of 3/6/9/12 months and a positive whole-number minimum lifetime count.');
     const results = await getCustomerAnalytics({fromMonth,toMonth,averageBookings,inactiveMonths,minimumLifetimeBookings});
     const summary = results[0];
     const customers = results.filter(row=>row.customer_key).slice(0,100);
@@ -102,8 +106,8 @@ export async function runStudioTool(name: string, args: Args): Promise<ToolResul
   if(name==='get_client_booking_report') {
     const {start,end}=range(args);
     const limit=Number(args.limit);
-    if(!Number.isInteger(limit)||limit<1||limit>100) throw new Error('Choose between 1 and 100 clients.');
-    if(!['booking_count','acuity_cost'].includes(String(args.rankBy))||!['appointment_datetime','created_datetime'].includes(String(args.dateBasis))) throw new Error('Choose a valid ranking and booking date basis.');
+    if(!Number.isInteger(limit)||limit<1||limit>100) throw new StudioToolInputError('Choose between 1 and 100 clients.');
+    if(!['booking_count','acuity_cost'].includes(String(args.rankBy))||!['appointment_datetime','created_datetime'].includes(String(args.dateBasis))) throw new StudioToolInputError('Choose a valid ranking and booking date basis.');
     const dateColumn=args.dateBasis==='created_datetime'?sql`a.created_datetime`:sql`a.appointment_datetime`;
     const ordering=args.rankBy==='acuity_cost'?sql`cost_cents::numeric desc,booking_count desc,identity`:sql`booking_count desc,cost_cents::numeric desc,identity`;
     type ClientRow={identity:string;client:string;booking_count:number;cost_cents:string;missing_prices:number;example_id:string;types:{type:string;count:number}[]};
@@ -147,7 +151,7 @@ export async function runStudioTool(name: string, args: Args): Promise<ToolResul
     return {data:{period,creditCents:incoming.totalCents,debitCents:outgoing.totalCents,netCents:net,creditCount:incoming.count,debitCount:outgoing.count,reportText},sources:[...credits.sources.slice(0,10),...debits.sources.slice(0,10)]};
   }
   if (name === 'get_customer_profile') {
-    if (typeof args.search !== 'string') throw new Error('Specify the customer to look up.');
+    if (typeof args.search !== 'string') throw new StudioToolInputError('Specify the customer to look up.');
     const data = await getCustomerProfile(args.search);
     return {data,sources:(data.bookings ?? []).map(booking=>({label:`${data.customer?.name ?? 'Customer'} · ${booking.date.slice(0,10)}`,href:booking.href}))};
   }
@@ -157,7 +161,7 @@ export async function runStudioTool(name: string, args: Args): Promise<ToolResul
     const sourceKey = incoming ? bankTransactionKey : sql`md5(${bankTransactionKey} || ':' || round(coalesce(t.debit,0)*100)::bigint::text)`;
     await ensureBankAllocationTables();
     const { start, end } = range(args);
-    if (!Array.isArray(args.searchTerms) || args.searchTerms.length > 8 || args.searchTerms.some(term=>typeof term !== 'string')) throw new Error('Use up to eight search terms.');
+    if (!Array.isArray(args.searchTerms) || args.searchTerms.length > 8 || args.searchTerms.some(term=>typeof term !== 'string')) throw new StudioToolInputError('Use up to eight search terms.');
     const searchFilter = args.searchTerms.length ? args.searchTerms.reduce((combined, term) => {
       pattern(String(term));
       const words = String(term).toLowerCase().match(/[a-z0-9]+/g)!;
@@ -203,11 +207,11 @@ export async function runStudioTool(name: string, args: Args): Promise<ToolResul
   }
   if (name === 'get_booking_details') {
     const id = String(args.appointmentId);
-    if (!/^\d+$/.test(id)) throw new Error('Use a valid Acuity booking ID.');
+    if (!/^\d+$/.test(id)) throw new StudioToolInputError('Use a valid Acuity booking ID.');
     const user = process.env.ACUITY_USER_ID, key = process.env.ACUITY_API_KEY;
-    if (!user || !key) throw new Error('Acuity connection is unavailable.');
+    if (!user || !key) throw new StudioToolInputError('Acuity connection is unavailable.');
     const response = await fetch(`https://acuityscheduling.com/api/v1/appointments/${id}`, {headers:{Authorization:'Basic '+Buffer.from(`${user}:${key}`).toString('base64')},cache:'no-store',signal:AbortSignal.timeout(15000)});
-    if (!response.ok) throw new Error('Current Acuity booking details could not be checked.');
+    if (!response.ok) throw new StudioToolInputError('Current Acuity booking details could not be checked.');
     const record = await response.json();
     const fields = ['id','firstName','lastName','email','datetime','dateCreated','type','calendar','price','priceSold','paid','amountPaid','certificate','addonIDs'];
     return {data:Object.fromEntries(fields.filter(field=>field in record).map(field=>[field,record[field]])),sources:[{label:`Acuity booking ${id}`,href:`/acuity/appointments/${id}`}]};
@@ -215,10 +219,10 @@ export async function runStudioTool(name: string, args: Args): Promise<ToolResul
   if (name === 'get_reconciliation_results') {
     const year = Number(args.year);
     const currentYear = Number(new Intl.DateTimeFormat('en',{year:'numeric',timeZone:'Asia/Singapore'}).format(new Date()));
-    if (!Number.isInteger(year) || year < 2026 || year > currentYear) throw new Error('Choose an available reconciliation year.');
+    if (!Number.isInteger(year) || year < 2026 || year > currentYear) throw new StudioToolInputError('Choose an available reconciliation year.');
     const state = await getSavedUnsettledYear(year);
     const month = args.month === null || args.month === undefined ? null : Number(args.month);
-    if (month !== null && (!Number.isInteger(month) || month < 1 || month > 12)) throw new Error('Choose a valid month.');
+    if (month !== null && (!Number.isInteger(month) || month < 1 || month > 12)) throw new StudioToolInputError('Choose a valid month.');
     const words = typeof args.client==='string' ? args.client.toLowerCase().split(/\s+/).filter(Boolean) : [];
     const inScope = (row: import('@/lib/stripe/reconciliation').ReconciliationRow) => new Date(row.appointmentDate).getTime()<=Date.now()
       && words.every(word=>`${row.client} ${row.email ?? ''}`.toLowerCase().includes(word))
@@ -244,7 +248,7 @@ export async function runStudioTool(name: string, args: Args): Promise<ToolResul
         ...payments.slice(0,7).map(payment=>({label:`Matched PayNow payment ${payment.id}`,href:paymentHref(payment.id)!}))] };
   }
   if (name === 'query_studio_report') {
-    if (typeof args.question !== 'string' || args.question.length > 4000) throw new Error('Use a short report question.');
+    if (typeof args.question !== 'string' || args.question.length > 4000) throw new StudioToolInputError('Use a short report question.');
     const raw = await extractSemanticQuery(args.question);
     const validated = validateAndNormalizeSemanticQuery(raw,args.question,parseDateMention(args.question));
     if (validated.type==='clarification') return {data:validated,sources:[]};
@@ -261,5 +265,5 @@ export async function runStudioTool(name: string, args: Args): Promise<ToolResul
     const scopes=queries.map(query=>`${query.domain==='acuity'?'Acuity booking value is not confirmed bank receipts. Unavailable costs indicate missing saved prices; complete totals cannot be established.':'Raw bank movements include transfers and items ignored for reconciliation.'} ${query.dateFilters?.length?query.dateFilters.map(filter=>`${filter.field==='created_datetime'?'Booking created date':filter.field==='appointment_datetime'?'Appointment date':filter.field==='value_date'?'Value date':'Transaction date'}: ${filter.startDate} to ${new Date(Date.parse(filter.endDateExclusive)-86400000).toISOString().slice(0,10)}.`).join(' AND '):query.dateRange?`Period: ${query.dateRange.startDate} to ${new Date(Date.parse(query.dateRange.endDateExclusive)-86400000).toISOString().slice(0,10)}.`:'Coverage: all stored records.'}`);
     return {data:{report:{answer:[rendered.answer,...new Set(scopes)].join('\n\n'),table}},sources:[]};
   }
-  throw new Error('Unknown studio tool.');
+  throw new StudioToolInputError('Unknown studio tool.');
 }

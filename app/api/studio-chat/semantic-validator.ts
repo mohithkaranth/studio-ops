@@ -29,6 +29,7 @@ function validDate(value: unknown): value is string {
 }
 
 function validateDateFilters(raw: SemanticQuery): boolean {
+  if (!raw || (raw.domain !== "bank" && raw.domain !== "acuity")) return false;
   if (raw.dateFilters === undefined) return true;
   return Array.isArray(raw.dateFilters) && raw.dateFilters.length > 0 && raw.dateFilters.length <= 8 &&
     raw.dateFilters.every(filter => filter && semanticModel[raw.domain]?.allowedDateBases.includes(filter.field) &&
@@ -37,7 +38,7 @@ function validateDateFilters(raw: SemanticQuery): boolean {
 
 function validateComparisonQuery(raw: ComparisonQuery, question: string, parsedDate: ParsedDateMention): ValidationResult {
   if (raw.clarification?.needed) return { type: "clarification", question: raw.clarification.question, options: raw.clarification.options };
-  if (!Array.isArray(raw.queries) || raw.queries.length < 2) return { type: "clarification", question: "Which bank and Acuity metrics should I compare?" };
+  if (!Array.isArray(raw.queries) || raw.queries.length < 2 || raw.queries.length > 4) return { type: "clarification", question: "Which bank and Acuity metrics should I compare?" };
 
   const requestedJoinBy = (raw.joinBy ?? []).filter((dimension) => dimension === "month" || dimension === "year");
   const childDimensions = raw.queries.flatMap((query) => query.dimensions ?? []).filter((dimension) => dimension === "month" || dimension === "year");
@@ -84,10 +85,10 @@ function validateSingleQuery(raw: SemanticQuery, question: string, parsedDate: P
 function normalizeSingleQuery(raw: SemanticQuery, parsedDate: ParsedDateMention, forcedResultMode?: SemanticQuery["resultMode"], forcedDimensions?: string[], question?: string): SemanticQuery | null {
   if (!raw || (raw.domain !== "bank" && raw.domain !== "acuity")) return null;
   const model = semanticModel[raw.domain];
-  const metrics = Array.isArray(raw.metrics) ? raw.metrics.filter((metric) => metric in model.metrics) : [];
+  const metrics = Array.isArray(raw.metrics) ? raw.metrics.filter((metric) => typeof metric === "string" && Object.hasOwn(model.metrics, metric)) : [];
   if (raw.domain === "bank" && metrics.includes("bank_credits") && metrics.includes("bank_debits") && !metrics.includes("net_movement")) metrics.push("net_movement");
   const requestedDimensions = forcedDimensions ?? raw.dimensions ?? [];
-  const dimensions = Array.isArray(requestedDimensions) ? requestedDimensions.filter((dimension) => dimension in model.dimensions) : [];
+  const dimensions = Array.isArray(requestedDimensions) ? requestedDimensions.filter((dimension) => typeof dimension === "string" && Object.hasOwn(model.dimensions, dimension)) : [];
   if (!dimensions.length && shouldImplyMonthlyDateGrouping(raw.domain, question, parsedDate)) dimensions.push("month");
 
   const query: SemanticQuery = {
@@ -184,7 +185,7 @@ function applyGroupedReportIntent(query:SemanticQuery,question:string) {
     if(/\b(?:booking|appointment|session)s?\s+counts?\b|\b(?:number|count|counts)\s+(?:of\s+)?(?:bookings?|appointments?|sessions?)\b/.test(q))metrics.push('booking_count');
     if(/\b(?:revenue|value|cost)\b/.test(q)&&!aggregatePrefix(q))metrics.push('booking_value');
     if(/\b(?:number|count)\s+(?:of\s+)?(?:clients?|customers?)\b/.test(q))metrics.push('client_count');
-    query.metrics=metrics.length?metrics:query.metrics.filter(metric=>metric in semanticModel.acuity.metrics);
+    query.metrics=metrics.length?metrics:query.metrics.filter(metric=>Object.hasOwn(semanticModel.acuity.metrics, metric));
     if(!query.metrics.length)query.metrics=['booking_count'];
     query.filters={...query.filters,dateBasis:normalizeDateBasis('acuity',query.filters?.dateBasis)};
     delete query.filters.transactionType;
@@ -197,7 +198,7 @@ function applyGroupedReportIntent(query:SemanticQuery,question:string) {
     if(metrics.length&&!aggregatePrefix(q))query.metrics=[...new Set(metrics)];
     query.filters={...query.filters,transactionType:normalizeTransactionType(query.metrics,null)};
   }
-  query.dimensions=dimensions.filter(dimension=>dimension in semanticModel[query.domain].dimensions);
+  query.dimensions=dimensions.filter(dimension=>Object.hasOwn(semanticModel[query.domain].dimensions, dimension));
   query.resultMode='aggregate_only';query.rowLimit=0;
   const search=query.filters?.searchText?.trim();
   if(search&&(/[!=<>]|\b(?:status|cancelled|canceled|non-cancelled|non-canceled|exclude|excluding|true|false)\b/i.test(search)||/^(all|none|null)$/i.test(search)))query.filters={...query.filters,searchText:null};
@@ -219,9 +220,9 @@ function isTopQuestion(question: string) { return /\btop\b/i.test(question); }
 function applyDeterministicRouting(query: SemanticQuery, question: string) {
   if (hasAcuityDetailWording(question)) {
     query.domain = "acuity";
-    query.metrics = query.metrics.filter((metric) => metric in semanticModel.acuity.metrics);
+    query.metrics = query.metrics.filter((metric) => Object.hasOwn(semanticModel.acuity.metrics, metric));
     if (!query.metrics.length) query.metrics = ["booking_count"];
-    query.dimensions = (query.dimensions ?? []).filter((dimension) => dimension in semanticModel.acuity.dimensions);
+    query.dimensions = (query.dimensions ?? []).filter((dimension) => Object.hasOwn(semanticModel.acuity.dimensions, dimension));
     query.resultMode = "aggregate_with_rows";
     query.filters = {
       searchText: inferAcuitySearchText(question) ?? normalizeAcuityClientSearchText(query.filters?.searchText),

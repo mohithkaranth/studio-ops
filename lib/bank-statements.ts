@@ -85,7 +85,13 @@ function parseAccountDetails(fullDetails: string | null): { accountName: string 
   const accountNumberMatch = fullDetails.match(/\b\d{10}\b/);
   const accountNumber = accountNumberMatch?.[0] ?? null;
   let accountName: string | null = fullDetails;
-  if (accountNumber) accountName = normalizeCell(fullDetails.replace(accountNumber, "").replace(new RegExp(`${currency ?? ""}$`), ""));
+  if (accountNumber) {
+    const withoutNumber = fullDetails.replace(accountNumber, "");
+    // The final cell token is data, not a regular expression.
+    accountName = normalizeCell(currency && withoutNumber.endsWith(currency)
+      ? withoutNumber.slice(0, -currency.length)
+      : withoutNumber);
+  }
   return { accountName: accountName || null, accountNumber, currency };
 }
 

@@ -1,0 +1,425 @@
+name: Studio Ops security validation
+on:
+  push:
+    branches: [security/oss-audit]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: studio-ops-security-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  STUDIO_AUDIT_TRIAGE_CERT: |
+    -----BEGIN CERTIFICATE-----
+    MIIEPzCCAqegAwIBAgIUBJEt6SoH0FCa+7Y5dl4tNk1CtPUwDQYJKoZIhvcNAQEL
+    BQAwLzEtMCsGA1UEAwwkU3R1ZGlvIE9wcyB0ZW1wb3Jhcnkgc2VjdXJpdHkgdHJp
+    YWdlMB4XDTI2MTIxODAxMDIxN1oXDTI2MTIyNTAxMDIxN1owLzEtMCsGA1UEAwwk
+    U3R1ZGlvIE9wcyB0ZW1wb3Jhcnkgc2VjdXJpdHkgdHJpYWdlMIIBojANBgkqhkiG
+    9w0BAQEFAAOCAY8AMIIBigKCAYEAxPKeQST+ucAJvJcRdPvtW4eNYdvYXZznzoU/
+    yztQsuAdCGAfv2L9/4B9VaIjoXbWfBCVwKu31YVbO48XN7BU0FhUtpOuPjJnBcUs
+    k+Brel47+HFq0X5NG56A5dPdrwAgQHdD4xyI2mROAClA92X3mYijay227eOqRdLi
+    7rZx1cjhfc6Lo4JtJjVBGYNr8gB1rUfv4o4/zMcCW5dOsvkIOVzdp4W/RshUnjsu
+    qRfF2ZM0n9/UJZ5AzvtIK9U/wUQrP7M6A1kPJeH/8mXZyw5zAeLlQBXHWz0zaZXs
+    T7hbBdHd0MYYOW4sQAhE1dK6XLK1tWRfiuiFuTv1CjmxE0keF7WMQcFgbtKcB/F+
+    j4Q0kDvLRcw0Bq7HtYidwfKSlOlp7A+hxca+MqJyuB459hzIU0X+LNKcWQHRHEMa
+    YkalH0qH8XdDoj/ldTySBXmlAWobn9rw6LogH2gEwGvZj7R79YZIo8TwpvfhWkfy
+    nKUwLnpO36BiRqCuczQoro2NrRS1AgMBAAGjUzBRMB0GA1UdDgQWBBQAARo/lkly
+    r52x1kdoYU/3Pnh+bDAfBgNVHSMEGDAWgBQAARo/lklyr52x1kdoYU/3Pnh+bDAP
+    BgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBgQBuDidvxconBkRTup/a
+    ysfHYiguSDyn0gKD/NDoO0zQ2BgtEy5Cy7jnwJqHEHQQOAMn5XygAMOFfd5WaROh
+    MbtN9sG0J5ZHWRQBE1Maz7c+KTSfH7CLoWgHAGi9xtcxZLmMbacEBtxEgxTDyecG
+    BwDmy3p3syiD9ifS6qV8PRdOsE7g78Z84SVq/INQ1PoHRU1qxkwVNnjhJaZLoiYz
+    4HUHGLvRU+ot5LiUZ4P5xt++8WVSPatoJGQMFCCBQhyRVkdBZBrVr7/HVjYqElTj
+    DFJZnGLlHcDEMIk1GETgjIycka2sC8wx2J0VW4c2L1broL4EzHeMjhoeigxYk4Q5
+    0ZNWLgp/Qw08EsBcnZCJ6af8iBQX8b5IVvT5t39NqPoBUum9tELS4qdZaM0xo8ak
+    7x384hias8WPBI8wQZ5R2q5n+84Py7vgZWpzP5oPNajr4LT2QMBfYEtsZAOrsACA
+    IO8pQGttbVs6emQFHhUcAN8yAsdNhIMBtzLqwYXOD7K/2s4=
+    -----END CERTIFICATE-----
+jobs:
+  static-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Source, dependency and credential scan summaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/studio-reports"
+          chmod 777 "$RUNNER_TEMP/studio-reports"
+          out="$RUNNER_TEMP/studio-reports"
+          rc=0
+          docker run --rm -v "$PWD:/src:ro" -v "$out:/reports" semgrep/semgrep semgrep scan --config p/default --metrics off --json --output /reports/semgrep.json /src/app /src/lib /src/proxy.ts >"$out/semgrep.log" 2>&1 || rc=$?
+          printf 'Semgrep process status: %s\n' "$rc"
+          rc=0
+          docker run --rm -v "$PWD:/repo:ro" -v "$out:/reports" zricethezav/gitleaks git /repo --redact=100 --report-format json --report-path /reports/gitleaks.json >"$out/gitleaks.log" 2>&1 || rc=$?
+          printf 'Gitleaks process status: %s\n' "$rc"
+          rc=0
+          docker run --rm -v "$PWD:/repo:ro" -v "$out:/reports" aquasec/trivy fs --scanners vuln,misconfig --skip-dirs node_modules --format json --output /reports/trivy.json /repo >"$out/trivy.log" 2>&1 || rc=$?
+          printf 'Trivy process status: %s\n' "$rc"
+          rc=0
+          docker run --rm -v "$PWD:/src:ro" ghcr.io/google/osv-scanner:latest scan source -r /src --format json >"$out/osv.json" 2>"$out/osv.log" || rc=$?
+          printf 'OSV process status: %s\n' "$rc"
+          scan_status=0
+          python - "$out" <<'PY' || scan_status=$?
+          import sys,json,pathlib,collections
+          p=pathlib.Path(sys.argv[1])
+          failed=False
+          triage={}
+          # OSV sometimes reports npm advisories as unpatched for SheetJS's
+          # official CDN release. Verify the exact installed version/source; only
+          # these two advisory IDs are outside its published affected ranges.
+          # https://github.com/advisories/GHSA-4r6h-8v6p-xvw6 (<0.19.3)
+          # https://github.com/advisories/GHSA-5pgg-2g8v-p4x9 (<0.20.2)
+          lock=json.loads(pathlib.Path('package-lock.json').read_text())
+          xlsx=[v for k,v in lock['packages'].items() if k=='node_modules/xlsx' or k.endswith('/node_modules/xlsx')]
+          known_cdn_xlsx=bool(xlsx) and all(v.get('version')=='0.20.3' and v.get('resolved')=='https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz' and v.get('integrity')=='sha512-oLDq3jw7AcLqKWH2AhCpVTZl8mf6X2YReP+Neh0SJUzV/BdZYjth94tG5toiMB1PPrYtxOCfaoUCkvtuH+3AJA==' for v in xlsx)
+          verified_xlsx_ids={'GHSA-4r6h-8v6p-xvw6','GHSA-5pgg-2g8v-p4x9'}
+          for name in ('semgrep','gitleaks','trivy','osv'):
+              try:
+                  d=json.loads((p/(name+'.json')).read_text())
+                  if name=='semgrep':
+                      counts=collections.Counter(x.get('extra',{}).get('severity','UNKNOWN') for x in d['results'])
+                      print(name,dict(counts),'scanner errors:',len(d.get('errors',[])))
+                      failed |= bool(counts or d.get('errors'))
+                      triage[name]=[{ 'rule':x.get('check_id'), 'path':x.get('path'), 'line':x.get('start',{}).get('line'), 'severity':x.get('extra',{}).get('severity') } for x in d['results']]
+                  elif name=='gitleaks':
+                      if not isinstance(d,list): raise ValueError()
+                      print(name,'findings:',len(d))
+                      failed |= bool(d)
+                      triage[name]={'number_of_findings':len(d)}
+                  elif name=='trivy':
+                      counts=collections.Counter(x.get('Severity','UNKNOWN') for r in d['Results'] for x in (r.get('Vulnerabilities') or []))
+                      mis=collections.Counter(x.get('Severity','UNKNOWN') for r in d['Results'] for x in (r.get('Misconfigurations') or []))
+                      print(name,dict(counts),'configuration findings:',dict(mis))
+                      failed |= bool(counts.get('HIGH') or counts.get('CRITICAL') or mis.get('HIGH') or mis.get('CRITICAL'))
+                      triage[name]=[{ 'package':v.get('PkgName'), 'id':v.get('VulnerabilityID'), 'severity':v.get('Severity'), 'installed':v.get('InstalledVersion'), 'fixed':v.get('FixedVersion') } for r in d['Results'] for v in (r.get('Vulnerabilities') or [])]
+                  else:
+                      count=0
+                      false_positives=0
+                      triage[name]=[]
+                      for r in d['results']:
+                          for x in r.get('packages',[]):
+                              pkg=x.get('package',{})
+                              for v in x.get('vulnerabilities',[]):
+                                  verified=(known_cdn_xlsx and pkg.get('name')=='xlsx' and pkg.get('version')=='0.20.3' and v.get('id') in verified_xlsx_ids)
+                                  false_positives+=int(verified)
+                                  count+=int(not verified)
+                                  triage[name].append({'package':pkg.get('name'),'version':pkg.get('version'),'id':v.get('id'),'verified_outside_affected_range':verified})
+                      print(name,'unresolved findings:',count,'verified out-of-range advisories:',false_positives)
+                      failed |= bool(count)
+              except Exception:
+                  print(name,'report unavailable or invalid')
+                  failed=True
+                  triage[name]={'report_unavailable':True}
+          (p/'triage.json').write_text(json.dumps(triage))
+          sys.exit(int(failed))
+          PY
+          printf '%s\n' "$STUDIO_AUDIT_TRIAGE_CERT" > "$out/triage-cert.pem"
+          openssl cms -encrypt -binary -aes-256-cbc -outform DER -in "$out/triage.json" -out "$out/triage.cms" "$out/triage-cert.pem"
+          printf 'ENCRYPTED_STATIC_TRIAGE_V1:'; base64 -w0 "$out/triage.cms"; echo
+          rm -f "$out/triage.json" "$out/triage.cms" "$out/triage-cert.pem"
+          exit "$scan_status"
+  isolated-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/ci
+      STUDIO_AUTH_USERNAME: synthetic-audit
+      CI: 'true'
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install committed manifests without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: npm dependency gate
+        shell: bash
+        run: |
+          npm audit --json >"$RUNNER_TEMP/studio-npm-audit.json" || true
+          node -e 'const a=require(process.env.RUNNER_TEMP+"/studio-npm-audit.json");const v=a.metadata?.vulnerabilities;if(!v||a.error)process.exit(1);console.log(JSON.stringify(v));if(v.high||v.critical)process.exit(1)'
+      - name: Security regression tests
+        shell: bash
+        run: |
+          rc=0
+          node --test tests/security-ai-boundaries.test.mjs tests/security-bank-parsing.test.mjs tests/security-headers.test.mjs tests/security-origin.test.mjs tests/security-chat.test.mjs tests/security-uploads.test.mjs tests/studio-auth.test.mjs tests/studio-chat-dates.test.mjs tests/studio-chat-reports.test.mjs tests/studio-chat-data.test.mjs >"$RUNNER_TEMP/studio-tests.log" 2>&1 || rc=$?
+          grep -E '^# (tests|pass|fail|skipped) [0-9]+$' "$RUNNER_TEMP/studio-tests.log" || true
+          exit "$rc"
+      - name: Type and lint validation
+        shell: bash
+        run: |
+          emit_encrypted_diagnostic () {
+            local input="$1"
+            local label="$2"
+            printf '%s\n' "$STUDIO_AUDIT_TRIAGE_CERT" > "$RUNNER_TEMP/triage-cert.pem"
+            openssl cms -encrypt -binary -aes-256-cbc -outform DER -in "$input" -out "$RUNNER_TEMP/triage-diagnostic.cms" "$RUNNER_TEMP/triage-cert.pem"
+            printf 'ENCRYPTED_%s_TRIAGE_V1:' "$label"; base64 -w0 "$RUNNER_TEMP/triage-diagnostic.cms"; echo
+            rm -f "$RUNNER_TEMP/triage-cert.pem" "$RUNNER_TEMP/triage-diagnostic.cms"
+          }
+          npx --no-install tsc --noEmit >"$RUNNER_TEMP/studio-tsc.log" 2>&1 || { echo 'Type check failed'; emit_encrypted_diagnostic "$RUNNER_TEMP/studio-tsc.log" TSC; exit 1; }
+          npx --no-install eslint . --quiet >"$RUNNER_TEMP/studio-lint.log" 2>&1 || { echo 'Lint check failed'; emit_encrypted_diagnostic "$RUNNER_TEMP/studio-lint.log" LINT; exit 1; }
+      - name: Prepare synthetic credentials and build
+        shell: bash
+        run: |
+          set -euo pipefail
+          hash="$(node -e 'const c=require("node:crypto");const s=c.randomBytes(16).toString("hex");console.log(["scrypt",s,c.scryptSync("SyntheticAuditPassphraseOnly",s,64,{N:131072,r:8,p:1,maxmem:256*1024*1024}).toString("hex")].join("$"))')"
+          echo "STUDIO_AUTH_PASSWORD_HASH=$hash" >> "$GITHUB_ENV"
+          STUDIO_AUTH_PASSWORD_HASH="$hash" npm run build >"$RUNNER_TEMP/studio-build.log" 2>&1 || { echo 'Build failed'; exit 1; }
+          echo 'Application build passed'
+      - name: Start app on a private Docker network with disposable database
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull node:22-bookworm >/dev/null
+          docker pull ghcr.io/zaproxy/zaproxy:stable >/dev/null
+          docker network create --internal studio-audit-net >/dev/null
+          docker network connect --alias audit-db studio-audit-net "${{ job.services.postgres.id }}"
+          docker exec -i "${{ job.services.postgres.id }}" psql -U ci -d ci -v ON_ERROR_STOP=1 < tests/audit-isolated-fixture.sql >/dev/null
+          mkdir -p "$RUNNER_TEMP/studio-audit-witness"
+          chmod 755 "$RUNNER_TEMP/studio-audit-witness"
+          touch "$RUNNER_TEMP/studio-audit-witness/traffic.jsonl"
+          chmod 644 "$RUNNER_TEMP/studio-audit-witness/traffic.jsonl"
+          docker run -d --name studio-audit-app --hostname studio-audit-app --network studio-audit-net --workdir /app \
+            -v "$GITHUB_WORKSPACE:/app" \
+            -v "$RUNNER_TEMP/studio-audit-witness:/audit-witness" -e STUDIO_AUDIT_WITNESS_PATH=/audit-witness/traffic.jsonl \
+            -e DATABASE_URL=postgresql://ci:ci@audit-db:5432/ci \
+            -e STUDIO_AUTH_USERNAME -e STUDIO_AUTH_PASSWORD_HASH -e NEXT_TELEMETRY_DISABLED \
+            -e OPENAI_API_KEY=synthetic-provider-key-only -e STUDIO_AUDIT_PRIVATE_CANARY=AUDIT_PRIVATE_ENV_CANARY \
+            -e NODE_OPTIONS=--require=/app/tests/audit-isolated-model.cjs \
+            node:22-bookworm npm start -- --hostname studio-audit-app >/dev/null
+      - name: Isolated HTTP authentication, session and chat boundary checks
+        shell: bash
+        run: |
+          docker run --rm -i --network studio-audit-net node:22-bookworm node --input-type=module <<'JS'
+          import http from 'node:http';
+          const base='http://studio-audit-app:3000';
+          const origin=base;
+          let stage='readiness';
+          const requireCheck=(v)=>{if(!v)throw Error('check failed');};
+          const call=(path,options={})=>new Promise((resolve,reject)=>{
+            const headers={host:new URL(base).host,'sec-fetch-site':'same-origin',...options.headers};
+            if(options.body!==undefined)headers['content-length']=Buffer.byteLength(options.body);
+            const req=http.request(base+path,{method:options.method??'GET',headers,timeout:15000},res=>{
+              const chunks=[];res.on('data',c=>chunks.push(c));res.on('error',reject);res.on('end',()=>{
+                const h=new Headers();for(let n=0;n<res.rawHeaders.length;n+=2)h.append(res.rawHeaders[n],res.rawHeaders[n+1]);
+                resolve(new Response([204,304].includes(res.statusCode)?null:Buffer.concat(chunks),{status:res.statusCode,headers:h}));
+              });
+            });
+            req.on('timeout',()=>req.destroy(Error('request timed out')));req.on('error',reject);req.end(options.body);
+          });
+          try {
+            let ready=false;
+            for(let n=0;n<40;n++){try{if((await call('/login')).status===200){ready=true;break;}}catch{}await new Promise(r=>setTimeout(r,1500));}
+            requireCheck(ready);
+            stage='browser response security';
+            const loginPage=await call('/login');
+            const csp=loginPage.headers.get('content-security-policy')||'';
+            const nonce=csp.match(/'nonce-([^']+)'/)?.[1];
+            requireCheck(Boolean(nonce)&&csp.includes("frame-ancestors 'none'")&&csp.includes("object-src 'none'"));
+            requireCheck(loginPage.headers.get('x-content-type-options')==='nosniff'&&!loginPage.headers.has('x-powered-by'));
+            const loginMarkup=await loginPage.text();
+            const scripts=[...loginMarkup.matchAll(/<script\b([^>]*)>/gi)];
+            requireCheck(scripts.length>0&&scripts.every(x=>x[1].includes('nonce="'+nonce+'"')));
+            requireCheck(csp.includes("style-src-attr 'none'")&&csp.includes("style-src 'self' 'nonce-"+nonce+"'"));
+            const csrfInput=[...loginMarkup.matchAll(/<input\b([^>]*)>/gi)].find(x=>x[1].includes('name="csrf_token"'));
+            const csrf=csrfInput?.[1].match(/value="([a-p]{64})"/)?.[1];
+            const csrfSet=loginPage.headers.getSetCookie().find(value=>value.startsWith('__Host-studio_ops_login_csrf='));
+            requireCheck(Boolean(csrf&&csrfSet)&&csrfSet.startsWith('__Host-studio_ops_login_csrf='+csrf+';')&&/httponly/i.test(csrfSet)&&/secure/i.test(csrfSet)&&/samesite=strict/i.test(csrfSet));
+            const csrfCookie=csrfSet.split(';')[0];
+            requireCheck(!(await call('/login')).headers.get('content-security-policy')?.includes("'nonce-"+nonce+"'"));
+            stage='unauthenticated access';
+            requireCheck((await call('/api/acuity/test')).status===401);
+            const unauthenticated=await call('/');
+            requireCheck([302,303,307,308].includes(unauthenticated.status));
+            const location=unauthenticated.headers.get('location');
+            requireCheck(Boolean(location));
+            requireCheck(new URL(location,base).origin===origin);
+            const loginHeaders={origin,cookie:csrfCookie,'content-type':'application/x-www-form-urlencoded'};
+            const loginBody=(password,token=csrf)=>new URLSearchParams({username:'synthetic-audit',password,csrf_token:token}).toString();
+            const chatHeaders={origin,'content-type':'application/json'};
+            requireCheck((await call('/api/studio-chat',{method:'POST',headers:chatHeaders,body:'{"question":"Synthetic check"}'})).status===401);
+            stage='login origin validation';
+            requireCheck((await call('/api/auth/login',{method:'POST',headers:{...loginHeaders,origin:'http://invalid.test'},body:loginBody('wrong')})).status===403);
+            requireCheck((await call('/api/auth/login',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:loginBody('wrong')})).status===403);
+            requireCheck((await call('/api/auth/login',{method:'POST',headers:{...loginHeaders,'sec-fetch-site':'cross-site'},body:loginBody('wrong')})).status===403);
+            stage='login token validation';
+            const rejected=await call('/api/auth/login',{method:'POST',headers:loginHeaders,body:loginBody('wrong','b'.repeat(64))});
+            requireCheck(rejected.status===303&&new URL(rejected.headers.get('location'),base).searchParams.get('error')==='expired'&&!rejected.headers.getSetCookie().some(value=>value.startsWith('__Host-studio_ops_session=')));
+            stage='invalid login';
+            let r=await call('/api/auth/login',{method:'POST',headers:loginHeaders,body:loginBody('wrong')});
+            console.log('Invalid login response status:',r.status);
+            requireCheck(r.status===303&&!r.headers.getSetCookie().some(value=>value.startsWith('__Host-studio_ops_session=')));
+            requireCheck(new URL(r.headers.get('location'),base).origin===origin&&new URL(r.headers.get('location'),base).searchParams.get('error')==='invalid');
+            stage='valid synthetic login';
+            r=await call('/api/auth/login',{method:'POST',headers:loginHeaders,body:loginBody('SyntheticAuditPassphraseOnly')});
+            const set=r.headers.getSetCookie().find(value=>value.startsWith('__Host-studio_ops_session='))||'';
+            requireCheck(r.status===303&&set.includes('__Host-studio_ops_session=')&&/httponly/i.test(set)&&/secure/i.test(set)&&/samesite=strict/i.test(set)&&/path=\//i.test(set));
+            const cookie=set.split(';')[0];
+            stage='authenticated route and response caching';
+            r=await call('/api/acuity/test',{headers:{cookie}});
+            requireCheck(r.status===500);
+            requireCheck(/no-store/i.test(r.headers.get('cache-control')||''));
+            stage='authenticated cross-origin and input rejection';
+            r=await call('/api/studio-chat',{method:'POST',headers:{...chatHeaders,cookie,origin:'http://invalid.test'},body:'{}'});
+            requireCheck(r.status===403);
+            r=await call('/api/studio-chat',{method:'POST',headers:{...chatHeaders,cookie},body:'null'});
+            requireCheck(r.status===400);
+            stage='logout form token coverage';
+            let logoutToken;
+            for(const path of ['/','/studio-chat']){
+              const page=await call(path,{headers:{cookie}});
+              requireCheck(page.status===200);
+              const markup=await page.text();
+              const form=markup.match(/<form\b[^>]*action="\/api\/auth\/logout"[^>]*>[\s\S]*?<\/form>/i)?.[0];
+              const input=[...(form||'').matchAll(/<input\b([^>]*)>/gi)].find(x=>x[1].includes('name="csrf_token"'));
+              const token=input?.[1].match(/value="([a-p]{64})"/)?.[1];
+              requireCheck(Boolean(token)&&(!logoutToken||token===logoutToken));
+              logoutToken=token;
+            }
+            const logoutHeaders={origin,cookie,'content-type':'application/x-www-form-urlencoded'};
+            const logoutBody=(token)=>new URLSearchParams({csrf_token:token}).toString();
+            stage='logout cross-origin rejection';
+            requireCheck((await call('/api/auth/logout',{method:'POST',headers:{...logoutHeaders,origin:'http://invalid.test'},body:logoutBody(logoutToken)})).status===403);
+            stage='logout missing-token rejection';
+            requireCheck((await call('/api/auth/logout',{method:'POST',headers:logoutHeaders,body:''})).status===403);
+            stage='logout wrong-token rejection';
+            const wrongLogoutToken=(logoutToken[0]==='a'?'b':'a')+logoutToken.slice(1);
+            requireCheck((await call('/api/auth/logout',{method:'POST',headers:logoutHeaders,body:logoutBody(wrongLogoutToken)})).status===403);
+            stage='logout duplicate-token rejection';
+            requireCheck((await call('/api/auth/logout',{method:'POST',headers:logoutHeaders,body:logoutBody(logoutToken)+'&'+logoutBody(logoutToken)})).status===403);
+            stage='session survives rejected sign-out requests';
+            requireCheck((await call('/studio-chat',{headers:{cookie}})).status===200);
+            requireCheck((await call('/api/studio-chat',{method:'POST',headers:{...chatHeaders,cookie},body:'null'})).status===400);
+            stage='logout with valid token';
+            r=await call('/api/auth/logout',{method:'POST',headers:logoutHeaders,body:logoutBody(logoutToken)});
+            requireCheck(r.status===303);
+            stage='logout revokes session';
+            requireCheck((await call('/api/acuity/test',{headers:{cookie}})).status===401);
+            console.log('Synthetic HTTP authentication and session checks passed');
+          } catch {console.log('Isolated HTTP check failed at stage:',stage);process.exit(1);}
+          JS
+      - name: Authenticated ZAP and synthetic model end-to-end checks
+        shell: bash
+        env:
+          STUDIO_AUDIT_AUTH_TRIAGE_CERT: |
+            -----BEGIN CERTIFICATE-----
+            MIIENzCCAp+gAwIBAgIUTqOy+Wfjqp5KmQxV1hQ2NU/UUXYwDQYJKoZIhvcNAQEL
+            BQAwKzEpMCcGA1UEAwwgU3R1ZGlvIE9wcyBpc29sYXRlZCBhdWRpdCB0cmlhZ2Uw
+            HhcNMjYxMjIxMDQxMjMzWhcNMjYxMjI4MDQxMjMzWjArMSkwJwYDVQQDDCBTdHVk
+            aW8gT3BzIGlzb2xhdGVkIGF1ZGl0IHRyaWFnZTCCAaIwDQYJKoZIhvcNAQEBBQAD
+            ggGPADCCAYoCggGBALv7Fjn369nY8OddA9vKBGn8fQU3d4v5iskBlDCyJ9e2VPW8
+            gZ8FdpYF37yVahHAxRlIPQ77ZXp5n0C2+pjW4Fc1ikJZCvfJNW87QjhHRYr2+B6H
+            0tzX3r0tDX4n9ge7y/ta7aIAlVLD3kPOoY77pJghQZSHAG6OIfQOvk30gfsE/OHV
+            gCSnk5cFCnOzslmt47SqL7uod6FEWPzHN5Egq5iiVnIp7HvtYLBh5J54QwQ/BfZx
+            UhKM5sR2b53S3pIyKciFb+DjJlmdYtlck+FUdKW8KSUieR8LDlDGlAtZ95hI4yap
+            QNvP6qnMlXS2PacBkVHVCyPN//BF3Zyf9dqcv1vbt9iOSESw0wgePOTCBtB8PGNv
+            0r+IBRKZ963NKgM0SfXN+cSfU8NooqGQbypSpKBFQJfsmSjcgbOvRvjxWkUAxyZc
+            gUTSLKGJnGkdl4vTvTnLaDmEh68T5rMqsu3uQCTzlEBjdWKbevcJbHI9aqynxVn7
+            2Peiqz9N5iUr6J7RpQIDAQABo1MwUTAdBgNVHQ4EFgQUn8OK0XWJc/vU40BXFg/8
+            BxcHdqEwHwYDVR0jBBgwFoAUn8OK0XWJc/vU40BXFg/8BxcHdqEwDwYDVR0TAQH/
+            BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAYEANC2h6WLMZxt2/iE0c0VYrQisso3f
+            zluUqdyI/F2786nPIYRQ4wOzP4y41l7E3RJDr8m0AASC3vO6amnjwehKo32mFITi
+            3J+q5/5VKWjXbo4Uj/LLu+9TK6hwb0g31VD18epn9Ox9auKyML9WcOv/+i4vgSE/
+            9Op0qewjMk/cCwdiIYnEn+ScfU8XyLaWnVuTvaAtRjF+fJezBPSvqKcsTjYtpUOM
+            mHe+LOLmARqsyNs3siZOrAehwdgcguuyaEmPxVecPaff0RYHGpzVjyKyoQV2RGva
+            aLFXRU8fuslcPtiFp7yEFDQG/6TpnoqeVe2mup8NuUEdi+wlZU5I40nscduMkWo9
+            J1xuwsN72AaVWnxTHBT2u1pQxMZQotsN5mvaywQ9KqZb6jbhLKfM2MxdpCvwQB8+
+            IxOlhsz8t+CWqZ2YikV8FKx9nHMQ2PBou+a5bHwoP1KkWJflBWebK13fySlGsFgL
+            SzQVAT0duwIxlrXRPyc8ha8JX3JdlFLmTW/y
+            -----END CERTIFICATE-----
+        run: |
+          set -euo pipefail
+          triage="$RUNNER_TEMP/studio-auth-triage"
+          mkdir -p "$triage"
+          chmod 777 "$triage"
+          rc=0
+          timeout 1000s docker run --rm --name studio-audit-zap-auth --network studio-audit-net \
+            -v "$GITHUB_WORKSPACE/tests/audit-isolated-zap.py:/audit/run.py:ro" \
+            -v "$RUNNER_TEMP/studio-audit-witness:/audit-witness:ro" \
+            -v "$triage:/audit-triage:rw" \
+            --entrypoint python3 ghcr.io/zaproxy/zaproxy:stable /audit/run.py || rc=$?
+          if [ -s "$triage/findings.json" ]; then
+            printf '%s\n' "$STUDIO_AUDIT_AUTH_TRIAGE_CERT" > "$triage/cert.pem"
+            openssl cms -encrypt -binary -aes-256-cbc -outform DER -in "$triage/findings.json" -out "$triage/findings.cms" "$triage/cert.pem"
+            printf 'ENCRYPTED_AUTH_ZAP_TRIAGE_V1:'; base64 -w0 "$triage/findings.cms"; echo
+          fi
+          rm -rf "$triage"
+          test "$rc" = 0
+          count="$(docker exec "${{ job.services.postgres.id }}" psql -U ci -d ci -At -v ON_ERROR_STOP=1 -c "SELECT (SELECT COUNT(*) FROM acuity_appointments) = 1 AND (SELECT COUNT(*) FROM bank_transactions) = 1")"
+          test "$count" = t
+          echo 'Synthetic fixture integrity verified'
+      - name: Sanitized disposable session diagnostics
+        if: failure()
+        shell: bash
+        run: |
+          # Aggregate-only diagnostics from this run's disposable PostgreSQL.
+          # Never print token hashes, password hashes, usernames or row contents.
+          docker exec -i "${{ job.services.postgres.id }}" psql -U ci -d ci -v ON_ERROR_STOP=1 <<'SQL' || echo 'Synthetic session diagnostics unavailable'
+          SELECT count(*) AS account_rows FROM studio_auth_accounts;
+          SELECT count(*) AS session_rows,
+                 count(*) FILTER (WHERE s.expires_at>now()) AS unexpired_rows,
+                 count(*) FILTER (WHERE s.credential_version=encode(sha256(convert_to(a.password_hash,'UTF8')),'hex')) AS matching_credential_rows
+          FROM studio_auth_sessions s LEFT JOIN studio_auth_accounts a ON s.username=a.username;
+          SQL
+      - name: OWASP ZAP isolated active scan
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(docker inspect -f '{{.State.Running}}' studio-audit-app 2>/dev/null)" = true || { echo 'ZAP cannot run: isolated app not running'; exit 1; }
+          out="$RUNNER_TEMP/studio-zap"
+          mkdir -p "$out"
+          chmod 777 "$out"
+          rc=0
+          timeout 480s docker run --rm --network studio-audit-net -v "$out:/zap/wrk:rw" ghcr.io/zaproxy/zaproxy:stable zap-full-scan.py -t http://studio-audit-app:3000/login -m 1 -T 5 -J zap.json -I >"$out/zap.log" 2>&1 || rc=$?
+          scan_status=0
+          python - "$out/zap.json" "$rc" "$out/triage.json" <<'PY' || scan_status=$?
+          import sys,json,collections
+          try:
+              d=json.load(open(sys.argv[1]))
+              c=collections.Counter(str(a.get('riskcode','unknown')) for site in d['site'] for a in site.get('alerts',[]))
+              print('ZAP alert counts by risk code:',dict(c))
+              print('ZAP process status:',sys.argv[2])
+              with open(sys.argv[3],'w') as f:
+                  json.dump([{ 'pluginid':a.get('pluginid'), 'alert':a.get('alert'), 'riskcode':a.get('riskcode'), 'instances':[{k:i.get(k) for k in ('uri','param','evidence','attack')} for i in a.get('instances',[])] if str(a.get('riskcode')) in ('2','3') else [] } for site in d['site'] for a in site.get('alerts',[])],f)
+              sys.exit(int(sys.argv[2] not in ('0','1','2') or bool(c.get('3') or c.get('2'))))
+          except (OSError,ValueError,KeyError):
+              print('ZAP report unavailable')
+              sys.exit(1)
+          PY
+          if [ -f "$out/triage.json" ]; then
+            printf '%s\n' "$STUDIO_AUDIT_TRIAGE_CERT" > "$out/triage-cert.pem"
+            openssl cms -encrypt -binary -aes-256-cbc -outform DER -in "$out/triage.json" -out "$out/triage.cms" "$out/triage-cert.pem"
+            printf 'ENCRYPTED_ZAP_TRIAGE_V1:'; base64 -w0 "$out/triage.cms"; echo
+            rm -f "$out/triage.json" "$out/triage.cms" "$out/triage-cert.pem"
+          fi
+          exit "$scan_status"
+      - name: Destroy isolated test containers
+        if: always()
+        run: |
+          docker rm -f studio-audit-zap-auth >/dev/null 2>&1 || true
+          docker rm -f studio-audit-app >/dev/null 2>&1 || true
+          rm -rf "$RUNNER_TEMP/studio-audit-witness"
+          docker network disconnect studio-audit-net "${{ job.services.postgres.id }}" >/dev/null 2>&1 || true
+          docker network rm studio-audit-net >/dev/null 2>&1 || true
