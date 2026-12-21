@@ -196,8 +196,13 @@ jobs:
           docker network create --internal studio-audit-net >/dev/null
           docker network connect --alias audit-db studio-audit-net "${{ job.services.postgres.id }}"
           docker exec -i "${{ job.services.postgres.id }}" psql -U ci -d ci -v ON_ERROR_STOP=1 < tests/audit-isolated-fixture.sql >/dev/null
+          mkdir -p "$RUNNER_TEMP/studio-audit-witness"
+          chmod 755 "$RUNNER_TEMP/studio-audit-witness"
+          touch "$RUNNER_TEMP/studio-audit-witness/traffic.jsonl"
+          chmod 644 "$RUNNER_TEMP/studio-audit-witness/traffic.jsonl"
           docker run -d --name studio-audit-app --hostname studio-audit-app --network studio-audit-net --workdir /app \
             -v "$GITHUB_WORKSPACE:/app" \
+            -v "$RUNNER_TEMP/studio-audit-witness:/audit-witness" -e STUDIO_AUDIT_WITNESS_PATH=/audit-witness/traffic.jsonl \
             -e DATABASE_URL=postgresql://ci:ci@audit-db:5432/ci \
             -e STUDIO_AUTH_USERNAME -e STUDIO_AUTH_PASSWORD_HASH -e NEXT_TELEMETRY_DISABLED \
             -e OPENAI_API_KEY=synthetic-provider-key-only -e STUDIO_AUDIT_PRIVATE_CANARY=AUDIT_PRIVATE_ENV_CANARY \
@@ -294,6 +299,7 @@ jobs:
           set -euo pipefail
           timeout 1000s docker run --rm --name studio-audit-zap-auth --network studio-audit-net \
             -v "$GITHUB_WORKSPACE/tests/audit-isolated-zap.py:/audit/run.py:ro" \
+            -v "$RUNNER_TEMP/studio-audit-witness:/audit-witness:ro" \
             --entrypoint python3 ghcr.io/zaproxy/zaproxy:stable /audit/run.py
           count="$(docker exec "${{ job.services.postgres.id }}" psql -U ci -d ci -At -v ON_ERROR_STOP=1 -c "SELECT (SELECT COUNT(*) FROM acuity_appointments) = 1 AND (SELECT COUNT(*) FROM bank_transactions) = 1")"
           test "$count" = t
@@ -336,5 +342,6 @@ jobs:
         run: |
           docker rm -f studio-audit-zap-auth >/dev/null 2>&1 || true
           docker rm -f studio-audit-app >/dev/null 2>&1 || true
+          rm -rf "$RUNNER_TEMP/studio-audit-witness"
           docker network disconnect studio-audit-net "${{ job.services.postgres.id }}" >/dev/null 2>&1 || true
           docker network rm studio-audit-net >/dev/null 2>&1 || true
