@@ -58,17 +58,18 @@ if (witnessPath) {
     if(event==='request') {
       const [req,res]=args;
       const rule=req.headers['x-zap-scan-id'];
-      if(typeof rule==='string' && /^\d+$/.test(rule)) {
-        const path=String(req.url).split('?')[0];
-        if (['/','/studio-chat','/api/studio-chat'].includes(path)) {
-          const token=String(req.headers.cookie??'').split(';').map(x=>x.trim()).find(x=>/^__Host-studio_ops_session=[a-f0-9]{64}$/.test(x));
-          const tokenHash=token?crypto.createHash('sha256').update(token).digest('hex'):null;
-          const method=req.method;
-          res.once('finish',()=>{
-            // Any failure to write the witness is detected by the CI scan gate.
-            try {fs.appendFileSync(witnessPath,JSON.stringify({path,method,status:res.statusCode,tokenHash,rule})+'\n');} catch {}
-          });
-        }
+      const scan=typeof rule==='string' && /^\d+$/.test(rule);
+      const path=String(req.url).split('?')[0];
+      const protectedPath=['/','/studio-chat','/api/studio-chat'].includes(path);
+      const authPath=path.startsWith('/api/auth/');
+      if((scan && protectedPath) || authPath) {
+        const token=String(req.headers.cookie??'').split(';').map(x=>x.trim()).find(x=>/^__Host-studio_ops_session=[a-f0-9]{64}$/.test(x));
+        const tokenHash=token?crypto.createHash('sha256').update(token).digest('hex'):null;
+        const method=req.method;
+        const route=authPath?(path==='/api/auth/login'?'auth-login':path==='/api/auth/logout'?'auth-logout':'auth-other'):path;
+        res.once('finish',()=>{
+          try {fs.appendFileSync(witnessPath,JSON.stringify({path:route,method,status:res.statusCode,tokenHash,rule:scan?rule:null})+'\n');} catch {}
+        });
       }
     }
     return emit.call(this,event,...args);
