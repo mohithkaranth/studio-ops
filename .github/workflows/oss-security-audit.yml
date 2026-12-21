@@ -304,6 +304,19 @@ jobs:
           count="$(docker exec "${{ job.services.postgres.id }}" psql -U ci -d ci -At -v ON_ERROR_STOP=1 -c "SELECT (SELECT COUNT(*) FROM acuity_appointments) = 1 AND (SELECT COUNT(*) FROM bank_transactions) = 1")"
           test "$count" = t
           echo 'Synthetic fixture integrity verified'
+      - name: Sanitized disposable session diagnostics
+        if: failure()
+        shell: bash
+        run: |
+          # Aggregate-only diagnostics from this run's disposable PostgreSQL.
+          # Never print token hashes, password hashes, usernames or row contents.
+          docker exec -i "${{ job.services.postgres.id }}" psql -U ci -d ci -v ON_ERROR_STOP=1 <<'SQL' || echo 'Synthetic session diagnostics unavailable'
+          SELECT count(*) AS account_rows FROM studio_auth_accounts;
+          SELECT count(*) AS session_rows,
+                 count(*) FILTER (WHERE s.expires_at>now()) AS unexpired_rows,
+                 count(*) FILTER (WHERE s.credential_version=encode(sha256(convert_to(a.password_hash,'UTF8')),'hex')) AS matching_credential_rows
+          FROM studio_auth_sessions s LEFT JOIN studio_auth_accounts a ON s.username=a.username;
+          SQL
       - name: OWASP ZAP isolated active scan
         if: always()
         shell: bash
