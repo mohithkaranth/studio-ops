@@ -151,16 +151,30 @@ try:
     with witness.open('rb') as f:
         f.seek(before)
         observed=[json.loads(line) for line in f if line.strip()]
+    coverage_ok=True
     for seed_path,path,method,body in paths:
-        hdr={'Origin':BASE,'Content-Type':'application/json'} if body else {}
         matching=[x for x in observed if x['path']==path and x['method']==method]
         authenticated=[x for x in matching if x['tokenHash']==expected_hash]
         successful=[x for x in authenticated if x['status']==200]
         print('Active scan witness counts:',path,'requests:',len(matching),
               'authenticated:',len(authenticated),'successful:',len(successful),flush=True)
-        stage='active scan coverage '+path
-        check(bool(successful) and request(seed_path,method,body,{**hdr,'Cookie':cookie},True)[0]==200)
-        print('Authenticated active scan verified:',path,'requests:',len(matching),flush=True)
+        print('Authenticated response status counts:',path,dict(collections.Counter(x['status'] for x in authenticated)),flush=True)
+        coverage_ok &= bool(successful)
+    check(coverage_ok)
+    # Keep the post-scan positive control independent of the scanner's proxy
+    # state; verify both paths and allow only bounded transient throttling.
+    for seed_path,path,method,body in paths:
+        stage='post-scan session control '+path
+        hdr={'Origin':BASE,'Content-Type':'application/json'} if body else {}
+        for proxied in (False,True):
+            def control():
+                status=request(seed_path,method,body,{**hdr,'Cookie':cookie},proxied)[0]
+                print('Post-scan control:',path,'proxy:',proxied,'status:',status,flush=True)
+                if status==429: return False
+                check(status==200)
+                return True
+            wait_for(control,90)
+        print('Authenticated active scan verified:',path,flush=True)
     stage='authenticated ZAP report gate'
     wait_for(lambda:int(api('pscan','view','recordsToScan')['recordsToScan'])==0,90)
     risk=collections.Counter()
