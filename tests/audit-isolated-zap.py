@@ -182,6 +182,15 @@ try:
     for risk_id in range(4):
         risk[str(risk_id)]=int(api('core','view','numberOfAlerts',baseurl=BASE,riskId=risk_id)['numberOfAlerts'])
     print('Authenticated ZAP risk counts:',dict(risk),flush=True)
+    # Keep diagnostic details out of public workflow logs. The runner
+    # encrypts this synthetic-only report before emitting any output.
+    if risk['2'] or risk['3']:
+        findings=[]
+        for level in ('2','3'):
+            if risk[level]:
+                alerts=api('core','view','alerts',baseurl=BASE,riskId=level,start=0,count=1000)['alerts']
+                findings.extend({k:a.get(k) for k in ('pluginId','alert','name','risk','confidence','url','param','evidence','description','solution')} for a in alerts)
+        Path('/audit-triage/findings.json').write_text(json.dumps(findings))
     stage='post-scan independent session control'
     independent_status=request('/',headers={'Cookie':control_cookie})[0]
     print('Independent session post-scan HTTP status:',independent_status,flush=True)
