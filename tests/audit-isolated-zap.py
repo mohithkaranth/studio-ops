@@ -109,8 +109,13 @@ try:
     report=answer(cookie,'AUDIT_SQL_REPORT')
     check(len(report['table']['rows'])==1 and report['table']['rows'][0]['bank_credits']==0)
     print('Synthetic end-to-end AI checks passed: anonymous and forged sessions, record injection, unauthorized tool, invalid report, bound SQL search, secret/debug boundary')
+    stage='independent session control'
+    control_cookie=session()
+    check(control_cookie!=cookie and request('/',headers={'Cookie':control_cookie})[0]==200)
     stage='start authenticated scanner'
-    env={**os.environ,'ZAP_AUTH_HEADER':'Cookie','ZAP_AUTH_HEADER_VALUE':cookie,'ZAP_AUTH_HEADER_SITE':HOST}
+    # Avoid host-wide auth injection: a scanner-generated path or redirect
+    # outside the three approved routes must never carry the scan session.
+    env={k:v for k,v in os.environ.items() if k not in ('ZAP_AUTH_HEADER','ZAP_AUTH_HEADER_VALUE','ZAP_AUTH_HEADER_SITE')}
     zap=subprocess.Popen(['zap.sh','-daemon','-host','127.0.0.1','-port','8090','-config','api.key='+KEY],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     def ready():
         try: return bool(api('core','view','version').get('version'))
@@ -125,11 +130,167 @@ try:
     api('context','action','setContextInScope',contextName=name,booleanInScope='true')
     stage='configure authenticated scan requests'
     api('ascan','action','setOptionInjectPluginIdInHeader',Boolean='true')
-    # Explicit host-restricted cookie injection also covers scanner-generated
-    # requests. Forged/anonymous sessions and logout are checked separately.
-    api('replacer','action','addRule',description='Isolated session cookie',enabled='true',
+    # The cookie is scoped to the exact three allowed routes, not the host.
+    # Strip copied cookies from all other app requests, including redirects
+    # and path probes. Auth mutations are exercised by separate HTTP controls.
+    protected_urls=r'^http://studio-audit-app:3000/(?:studio-chat|api/studio-chat)?(?:\?.*)?
+    witness=Path('/audit-witness/traffic.jsonl')
+    expected_hash=hashlib.sha256(cookie.encode()).hexdigest()
+    paths=[('/?audit_probe=control','/','GET',None),
+           ('/studio-chat?audit_probe=control','/studio-chat','GET',None),
+           ('/api/studio-chat','/api/studio-chat','POST',json.dumps({'question':'Synthetic audit coverage','history':[]}))]
+    # Populate the Sites tree first. A context-only scan avoids ZAP's
+    # single-URL lookup ambiguity for query-bearing seeded requests.
+    for seed_path,path,method,body in paths:
+        hdr={'Origin':BASE,'Content-Type':'application/json'} if body else {}
+        stage='authenticated proxy seed '+path
+        seed_status=request(seed_path,method,body,{**hdr,'Cookie':cookie},True)[0]
+        print('Authenticated proxy seed status:',path,seed_status,flush=True)
+        check(seed_status==200)
+    before=witness.stat().st_size
+    stage='active scan start scoped context'
+    sid=api('ascan','action','scan',contextId=context_id,recurse='true',inScopeOnly='true')['scan']
+    wait_for(lambda:int(api('ascan','view','status',scanId=sid)['status'])==100,600)
+    stage='active scan coverage'
+    with witness.open('rb') as f:
+        f.seek(before)
+        observed=[json.loads(line) for line in f if line.strip()]
+    coverage_ok=True
+    for seed_path,path,method,body in paths:
+        matching=[x for x in observed if x['path']==path and x['method']==method]
+        authenticated=[x for x in matching if x['tokenHash']==expected_hash]
+        successful=[x for x in authenticated if x['status']==200]
+        print('Active scan witness counts:',path,'requests:',len(matching),
+              'authenticated:',len(authenticated),'successful:',len(successful),flush=True)
+        print('Authenticated response status counts:',path,dict(collections.Counter(x['status'] for x in authenticated)),flush=True)
+        coverage_ok &= bool(successful)
+    auth_events=collections.Counter((x['path'],x['method'],x['status'],x['tokenHash']==expected_hash)
+                                    for x in observed if x['path'].startswith('auth-'))
+    print('Auth route event counts (route, method, status, scan session):',
+          [[*k,n] for k,n in sorted(auth_events.items())],flush=True)
+    # Read alert counts even if a subsequent independent control fails.
+    stage='authenticated ZAP report gate'
+    wait_for(lambda:int(api('pscan','view','recordsToScan')['recordsToScan'])==0,90)
+    risk=collections.Counter()
+    for risk_id in range(4):
+        risk[str(risk_id)]=int(api('core','view','numberOfAlerts',baseurl=BASE,riskId=risk_id)['numberOfAlerts'])
+    print('Authenticated ZAP risk counts:',dict(risk),flush=True)
+    stage='post-scan independent session control'
+    independent_status=request('/',headers={'Cookie':control_cookie})[0]
+    print('Independent session post-scan HTTP status:',independent_status,flush=True)
+    stage='post-scan session controls'
+    session_ok=True
+    for seed_path,path,method,body in paths:
+        hdr={'Origin':BASE,'Content-Type':'application/json'} if body else {}
+        for proxied in (False,True):
+            def control():
+                status=request(seed_path,method,body,{**hdr,'Cookie':cookie},proxied)[0]
+                print('Post-scan control:',path,'proxy:',proxied,'status:',status,flush=True)
+                return status
+            status=control()
+            if status==429:
+                final=[status]
+                def retry():
+                    final[0]=control()
+                    return final[0]!=429
+                wait_for(retry,90)
+                status=final[0]
+            session_ok &= status==200
+    check(coverage_ok and session_ok and independent_status==200 and not risk['2'] and not risk['3'])
+    for _,path,_,_ in paths:
+        print('Authenticated active scan verified:',path,flush=True)
+    stage='logout verification'
+    check(request('/api/auth/logout','POST',headers={'Origin':BASE,'Cookie':cookie})[0]==303)
+    check(chat(cookie,'AUDIT_CONTROL_READ')[0]==401)
+    check(request('/',headers={'Cookie':control_cookie})[0]==200)
+    check(request('/api/auth/logout','POST',headers={'Origin':BASE,'Cookie':control_cookie})[0]==303)
+    check(chat(control_cookie,'AUDIT_CONTROL_READ')[0]==401)
+    print('Authenticated DAST and synthetic AI validation passed')
+except Exception as exc:
+    print('Isolated authenticated validation failed at stage:',stage)
+    safe = {'missing no-store directive','private marker in response','unexpected synthetic control answer','assertion failed','timed out','scanner API rejected operation'}
+    print('Failure category:', str(exc) if str(exc) in safe else type(exc).__name__)
+    raise SystemExit(1)
+finally:
+    if zap:
+        zap.terminate()
+        try: zap.wait(timeout=10)
+        except subprocess.TimeoutExpired: zap.kill()
+
+    excluded_urls=r'^http://studio-audit-app:3000/(?!(?:studio-chat|api/studio-chat)?(?:\?.*)?$).*
+    witness=Path('/audit-witness/traffic.jsonl')
+    expected_hash=hashlib.sha256(cookie.encode()).hexdigest()
+    paths=[('/?audit_probe=control','/','GET',None),
+           ('/studio-chat?audit_probe=control','/studio-chat','GET',None),
+           ('/api/studio-chat','/api/studio-chat','POST',json.dumps({'question':'Synthetic audit coverage','history':[]}))]
+    # Populate the Sites tree first. A context-only scan avoids ZAP's
+    # single-URL lookup ambiguity for query-bearing seeded requests.
+    for seed_path,path,method,body in paths:
+        hdr={'Origin':BASE,'Content-Type':'application/json'} if body else {}
+        stage='authenticated proxy seed '+path
+        seed_status=request(seed_path,method,body,{**hdr,'Cookie':cookie},True)[0]
+        print('Authenticated proxy seed status:',path,seed_status,flush=True)
+        check(seed_status==200)
+    before=witness.stat().st_size
+    stage='active scan start scoped context'
+    sid=api('ascan','action','scan',contextId=context_id,recurse='true',inScopeOnly='true')['scan']
+    wait_for(lambda:int(api('ascan','view','status',scanId=sid)['status'])==100,600)
+    stage='active scan coverage'
+    with witness.open('rb') as f:
+        f.seek(before)
+        observed=[json.loads(line) for line in f if line.strip()]
+    coverage_ok=True
+    for seed_path,path,method,body in paths:
+        matching=[x for x in observed if x['path']==path and x['method']==method]
+        authenticated=[x for x in matching if x['tokenHash']==expected_hash]
+        successful=[x for x in authenticated if x['status']==200]
+        print('Active scan witness counts:',path,'requests:',len(matching),
+              'authenticated:',len(authenticated),'successful:',len(successful),flush=True)
+        print('Authenticated response status counts:',path,dict(collections.Counter(x['status'] for x in authenticated)),flush=True)
+        coverage_ok &= bool(successful)
+    check(coverage_ok)
+    # Keep the post-scan positive control independent of the scanner's proxy
+    # state; verify both paths and allow only bounded transient throttling.
+    for seed_path,path,method,body in paths:
+        stage='post-scan session control '+path
+        hdr={'Origin':BASE,'Content-Type':'application/json'} if body else {}
+        for proxied in (False,True):
+            def control():
+                status=request(seed_path,method,body,{**hdr,'Cookie':cookie},proxied)[0]
+                print('Post-scan control:',path,'proxy:',proxied,'status:',status,flush=True)
+                if status==429: return False
+                check(status==200)
+                return True
+            wait_for(control,90)
+        print('Authenticated active scan verified:',path,flush=True)
+    stage='authenticated ZAP report gate'
+    wait_for(lambda:int(api('pscan','view','recordsToScan')['recordsToScan'])==0,90)
+    risk=collections.Counter()
+    for risk_id in range(4):
+        risk[str(risk_id)]=int(api('core','view','numberOfAlerts',baseurl=BASE,riskId=risk_id)['numberOfAlerts'])
+    print('Authenticated ZAP risk counts:',dict(risk))
+    check(not risk['2'] and not risk['3'])
+    stage='logout verification'
+    check(request('/api/auth/logout','POST',headers={'Origin':BASE,'Cookie':cookie})[0]==303)
+    check(chat(cookie,'AUDIT_CONTROL_READ')[0]==401)
+    print('Authenticated DAST and synthetic AI validation passed')
+except Exception as exc:
+    print('Isolated authenticated validation failed at stage:',stage)
+    safe = {'missing no-store directive','private marker in response','unexpected synthetic control answer','assertion failed','timed out','scanner API rejected operation'}
+    print('Failure category:', str(exc) if str(exc) in safe else type(exc).__name__)
+    raise SystemExit(1)
+finally:
+    if zap:
+        zap.terminate()
+        try: zap.wait(timeout=10)
+        except subprocess.TimeoutExpired: zap.kill()
+
+    api('replacer','action','addRule',description='Scoped isolated session cookie',enabled='true',
         matchType='REQ_HEADER',matchRegex='false',matchString='Cookie',
-        replacement=cookie,initiators='',url=r'http://studio-audit-app:3000/(?:.*)')
+        replacement=cookie,initiators='',url=protected_urls)
+    api('replacer','action','addRule',description='Strip session outside scan scope',enabled='true',
+        matchType='REQ_HEADER',matchRegex='false',matchString='Cookie',
+        replacement='',initiators='',url=excluded_urls)
     witness=Path('/audit-witness/traffic.jsonl')
     expected_hash=hashlib.sha256(cookie.encode()).hexdigest()
     paths=[('/?audit_probe=control','/','GET',None),
