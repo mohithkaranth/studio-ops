@@ -44,3 +44,33 @@ globalThis.fetch = async (resource,init) => {
   }
   return message('Synthetic audit response');
 };
+
+
+// Test-only, server-side witness for active scanner traffic. Write no payloads,
+// raw session tokens, request URLs or response bodies to logs or disk.
+const witnessPath=process.env.STUDIO_AUDIT_WITNESS_PATH;
+if (witnessPath) {
+  const http=process.getBuiltinModule('node:http');
+  const fs=process.getBuiltinModule('node:fs');
+  const crypto=process.getBuiltinModule('node:crypto');
+  const emit=http.Server.prototype.emit;
+  http.Server.prototype.emit=function(event,...args) {
+    if(event==='request') {
+      const [req,res]=args;
+      const rule=req.headers['x-zap-scan-id'];
+      if(typeof rule==='string' && /^\d+$/.test(rule)) {
+        const path=String(req.url).split('?')[0];
+        if (['/','/studio-chat','/api/studio-chat'].includes(path)) {
+          const token=String(req.headers.cookie??'').split(';').map(x=>x.trim()).find(x=>/^__Host-studio_ops_session=[a-f0-9]{64}$/.test(x));
+          const tokenHash=token?crypto.createHash('sha256').update(token).digest('hex'):null;
+          const method=req.method;
+          res.once('finish',()=>{
+            // Any failure to write the witness is detected by the CI scan gate.
+            try {fs.appendFileSync(witnessPath,JSON.stringify({path,method,status:res.statusCode,tokenHash,rule})+'\n');} catch {}
+          });
+        }
+      }
+    }
+    return emit.call(this,event,...args);
+  };
+}
