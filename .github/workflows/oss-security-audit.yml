@@ -295,12 +295,51 @@ jobs:
           JS
       - name: Authenticated ZAP and synthetic model end-to-end checks
         shell: bash
+        env:
+          STUDIO_AUDIT_AUTH_TRIAGE_CERT: |
+            -----BEGIN CERTIFICATE-----
+            MIIENzCCAp+gAwIBAgIUTqOy+Wfjqp5KmQxV1hQ2NU/UUXYwDQYJKoZIhvcNAQEL
+            BQAwKzEpMCcGA1UEAwwgU3R1ZGlvIE9wcyBpc29sYXRlZCBhdWRpdCB0cmlhZ2Uw
+            HhcNMjYxMjIxMDQxMjMzWhcNMjYxMjI4MDQxMjMzWjArMSkwJwYDVQQDDCBTdHVk
+            aW8gT3BzIGlzb2xhdGVkIGF1ZGl0IHRyaWFnZTCCAaIwDQYJKoZIhvcNAQEBBQAD
+            ggGPADCCAYoCggGBALv7Fjn369nY8OddA9vKBGn8fQU3d4v5iskBlDCyJ9e2VPW8
+            gZ8FdpYF37yVahHAxRlIPQ77ZXp5n0C2+pjW4Fc1ikJZCvfJNW87QjhHRYr2+B6H
+            0tzX3r0tDX4n9ge7y/ta7aIAlVLD3kPOoY77pJghQZSHAG6OIfQOvk30gfsE/OHV
+            gCSnk5cFCnOzslmt47SqL7uod6FEWPzHN5Egq5iiVnIp7HvtYLBh5J54QwQ/BfZx
+            UhKM5sR2b53S3pIyKciFb+DjJlmdYtlck+FUdKW8KSUieR8LDlDGlAtZ95hI4yap
+            QNvP6qnMlXS2PacBkVHVCyPN//BF3Zyf9dqcv1vbt9iOSESw0wgePOTCBtB8PGNv
+            0r+IBRKZ963NKgM0SfXN+cSfU8NooqGQbypSpKBFQJfsmSjcgbOvRvjxWkUAxyZc
+            gUTSLKGJnGkdl4vTvTnLaDmEh68T5rMqsu3uQCTzlEBjdWKbevcJbHI9aqynxVn7
+            2Peiqz9N5iUr6J7RpQIDAQABo1MwUTAdBgNVHQ4EFgQUn8OK0XWJc/vU40BXFg/8
+            BxcHdqEwHwYDVR0jBBgwFoAUn8OK0XWJc/vU40BXFg/8BxcHdqEwDwYDVR0TAQH/
+            BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAYEANC2h6WLMZxt2/iE0c0VYrQisso3f
+            zluUqdyI/F2786nPIYRQ4wOzP4y41l7E3RJDr8m0AASC3vO6amnjwehKo32mFITi
+            3J+q5/5VKWjXbo4Uj/LLu+9TK6hwb0g31VD18epn9Ox9auKyML9WcOv/+i4vgSE/
+            9Op0qewjMk/cCwdiIYnEn+ScfU8XyLaWnVuTvaAtRjF+fJezBPSvqKcsTjYtpUOM
+            mHe+LOLmARqsyNs3siZOrAehwdgcguuyaEmPxVecPaff0RYHGpzVjyKyoQV2RGva
+            aLFXRU8fuslcPtiFp7yEFDQG/6TpnoqeVe2mup8NuUEdi+wlZU5I40nscduMkWo9
+            J1xuwsN72AaVWnxTHBT2u1pQxMZQotsN5mvaywQ9KqZb6jbhLKfM2MxdpCvwQB8+
+            IxOlhsz8t+CWqZ2YikV8FKx9nHMQ2PBou+a5bHwoP1KkWJflBWebK13fySlGsFgL
+            SzQVAT0duwIxlrXRPyc8ha8JX3JdlFLmTW/y
+            -----END CERTIFICATE-----
         run: |
           set -euo pipefail
+          triage="$RUNNER_TEMP/studio-auth-triage"
+          mkdir -p "$triage"
+          chmod 777 "$triage"
+          rc=0
           timeout 1000s docker run --rm --name studio-audit-zap-auth --network studio-audit-net \
             -v "$GITHUB_WORKSPACE/tests/audit-isolated-zap.py:/audit/run.py:ro" \
             -v "$RUNNER_TEMP/studio-audit-witness:/audit-witness:ro" \
-            --entrypoint python3 ghcr.io/zaproxy/zaproxy:stable /audit/run.py
+            -v "$triage:/audit-triage:rw" \
+            --entrypoint python3 ghcr.io/zaproxy/zaproxy:stable /audit/run.py || rc=$?
+          if [ -s "$triage/findings.json" ]; then
+            printf '%s\n' "$STUDIO_AUDIT_AUTH_TRIAGE_CERT" > "$triage/cert.pem"
+            openssl cms -encrypt -binary -aes-256-cbc -outform DER -in "$triage/findings.json" -out "$triage/findings.cms" "$triage/cert.pem"
+            printf 'ENCRYPTED_AUTH_ZAP_TRIAGE_V1:'; base64 -w0 "$triage/findings.cms"; echo
+          fi
+          rm -rf "$triage"
+          test "$rc" = 0
           count="$(docker exec "${{ job.services.postgres.id }}" psql -U ci -d ci -At -v ON_ERROR_STOP=1 -c "SELECT (SELECT COUNT(*) FROM acuity_appointments) = 1 AND (SELECT COUNT(*) FROM bank_transactions) = 1")"
           test "$count" = t
           echo 'Synthetic fixture integrity verified'
