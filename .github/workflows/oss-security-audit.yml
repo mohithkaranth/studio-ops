@@ -299,14 +299,22 @@ jobs:
             }
             const logoutHeaders={origin,cookie,'content-type':'application/x-www-form-urlencoded'};
             const logoutBody=(token)=>new URLSearchParams({csrf_token:token}).toString();
-            stage='logout and session invalidation';
+            stage='logout cross-origin rejection';
             requireCheck((await call('/api/auth/logout',{method:'POST',headers:{...logoutHeaders,origin:'http://invalid.test'},body:logoutBody(logoutToken)})).status===403);
+            stage='logout missing-token rejection';
             requireCheck((await call('/api/auth/logout',{method:'POST',headers:logoutHeaders,body:''})).status===403);
-            requireCheck((await call('/api/auth/logout',{method:'POST',headers:logoutHeaders,body:logoutBody('z'.repeat(64))})).status===403);
+            stage='logout wrong-token rejection';
+            const wrongLogoutToken=(logoutToken[0]==='a'?'b':'a')+logoutToken.slice(1);
+            requireCheck((await call('/api/auth/logout',{method:'POST',headers:logoutHeaders,body:logoutBody(wrongLogoutToken)})).status===403);
+            stage='logout duplicate-token rejection';
             requireCheck((await call('/api/auth/logout',{method:'POST',headers:logoutHeaders,body:logoutBody(logoutToken)+'&'+logoutBody(logoutToken)})).status===403);
-            requireCheck((await call('/api/studio-chat',{headers:{cookie}})).status===200);
+            stage='session survives rejected sign-out requests';
+            requireCheck((await call('/studio-chat',{headers:{cookie}})).status===200);
+            requireCheck((await call('/api/studio-chat',{method:'POST',headers:{...chatHeaders,cookie},body:'null'})).status===400);
+            stage='logout with valid token';
             r=await call('/api/auth/logout',{method:'POST',headers:logoutHeaders,body:logoutBody(logoutToken)});
             requireCheck(r.status===303);
+            stage='logout revokes session';
             requireCheck((await call('/api/acuity/test',{headers:{cookie}})).status===401);
             console.log('Synthetic HTTP authentication and session checks passed');
           } catch {console.log('Isolated HTTP check failed at stage:',stage);process.exit(1);}
