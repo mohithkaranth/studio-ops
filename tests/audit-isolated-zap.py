@@ -1,5 +1,6 @@
 """Authenticated DAST and synthetic-model HTTP integration tests, isolated CI only."""
 import collections
+import hashlib
 import http.client
 import json
 import os
@@ -7,6 +8,7 @@ import re
 import secrets
 import subprocess
 import time
+from pathlib import Path
 from urllib.parse import urlencode
 
 BASE = 'http://studio-audit-app:3000'
@@ -117,34 +119,45 @@ try:
     for regex in [r'http://studio-audit-app:3000/(?:\?.*)?',r'http://studio-audit-app:3000/studio-chat(?:\?.*)?',r'http://studio-audit-app:3000/api/studio-chat(?:\?.*)?']:
         api('context','action','includeInContext',contextName=name,regex=regex)
     api('context','action','setContextInScope',contextName=name,booleanInScope='true')
-    paths=[('/', 'GET', None),('/studio-chat','GET',None),('/api/studio-chat','POST',json.dumps({'question':'Synthetic audit coverage','history':[]}))]
-    for path,method,body in paths:
-        stage='authenticated scan target '+path
+    stage='configure authenticated scan requests'
+    api('ascan','action','setOptionInjectPluginIdInHeader',Boolean='true')
+    # Explicit host-restricted cookie injection also covers scanner-generated
+    # requests. Forged/anonymous sessions and logout are checked separately.
+    api('replacer','action','addRule',description='Isolated session cookie',enabled='true',
+        matchType='REQ_HEADER',matchRegex='false',matchString='Cookie',
+        replacement=cookie,initiators='',url=r'http://studio-audit-app:3000/(?:.*)')
+    witness=Path('/audit-witness/traffic.jsonl')
+    expected_hash=hashlib.sha256(cookie.encode()).hexdigest()
+    paths=[('/?audit_probe=control','/','GET',None),
+           ('/studio-chat?audit_probe=control','/studio-chat','GET',None),
+           ('/api/studio-chat','/api/studio-chat','POST',json.dumps({'question':'Synthetic audit coverage','history':[]}))]
+    for seed_path,path,method,body in paths:
         hdr={'Origin':BASE,'Content-Type':'application/json'} if body else {}
         stage='authenticated proxy seed '+path
-        seed_status=request(path,method,body,{**hdr,'Cookie':cookie},True)[0]
-        print('Authenticated proxy seed status:',seed_status)
+        seed_status=request(seed_path,method,body,{**hdr,'Cookie':cookie},True)[0]
+        print('Authenticated proxy seed status:',seed_status,flush=True)
         check(seed_status==200)
-        args={'url':BASE+path,'recurse':'false','inScopeOnly':'true','contextId':context_id,'method':method}
+        before=witness.stat().st_size
+        args={'url':BASE+seed_path,'recurse':'false','inScopeOnly':'true','method':method}
         if body: args['postData']=body
         stage='active scan start '+path
         sid=api('ascan','action','scan',**args)['scan']
         wait_for(lambda:int(api('ascan','view','status',scanId=sid)['status'])==100,240)
         stage='active scan coverage '+path
-        ids=api('ascan','view','messagesIds',scanId=sid)['messagesIds']
-        check(len(ids)>0)
-        # Require proof the active scanner actually sent an authenticated request
-        # to this route, not merely that the pre-scan seed was authenticated.
-        found=False
-        for mid in ids[:50]:
-            msg=api('core','view','message',id=mid)['message']
-            req=msg.get('requestHeader','')
-            resp=msg.get('responseHeader','')
-            if cookie in req and re.match(r'HTTP/\S+ 200\b',resp) and req.startswith(method+' '):
-                found=True
-                break
-        check(found and request(path,method,body,{**hdr,'Cookie':cookie},True)[0]==200)
-        print('Authenticated active scan verified:',path,'requests:',len(ids))
+        # The app records only scanner-rule-tagged requests after transmission,
+        # and only the hash of a synthetic session cookie. Verify a 200 from
+        # the exact protected route and method with the actual session token.
+        # This does not rely on ZAP retaining unalerted requests in History.
+        with witness.open('rb') as f:
+            f.seek(before)
+            observed=[json.loads(line) for line in f if line.strip()]
+        matching=[x for x in observed if x['path']==path and x['method']==method]
+        authenticated=[x for x in matching if x['tokenHash']==expected_hash]
+        successful=[x for x in authenticated if x['status']==200]
+        print('Active scan witness counts:',path,'requests:',len(matching),
+              'authenticated:',len(authenticated),'successful:',len(successful),flush=True)
+        check(bool(successful) and request(seed_path,method,body,{**hdr,'Cookie':cookie},True)[0]==200)
+        print('Authenticated active scan verified:',path,'requests:',len(matching),flush=True)
     stage='authenticated ZAP report gate'
     wait_for(lambda:int(api('pscan','view','recordsToScan')['recordsToScan'])==0,90)
     risk=collections.Counter()
