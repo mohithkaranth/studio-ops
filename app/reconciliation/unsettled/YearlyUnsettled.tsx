@@ -24,7 +24,7 @@ export default function YearlyUnsettled({ years, initialYear }: {
 
   function applySaved(result: Awaited<ReturnType<typeof getSavedUnsettledYear>>) {
     setRows(result.rows); setTotals(result.totals); setUnchecked(result.unchecked); setStale(result.stale);
-    setProgress(result.checkedAt ? `Saved results · checked ${new Intl.DateTimeFormat('en-SG', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Singapore' }).format(new Date(result.checkedAt))}` : 'No saved check yet. Completed months will be saved as you go.');
+    setProgress(result.checkedAt ? `Saved results · checked ${new Intl.DateTimeFormat('en-SG', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Singapore' }).format(new Date(result.checkedAt))}` : 'Waiting for the first scheduled reconciliation check.');
   }
   useEffect(() => {
     const controller = new AbortController();
@@ -69,7 +69,7 @@ export default function YearlyUnsettled({ years, initialYear }: {
     </div>
     <p className="text-sm text-zinc-400">For the current year, only sessions that have already taken place are included. Each payment must fall between a listed booking’s creation date and session date. Payments already accounted for in any month, plus IRAS and Mohith Karanth credits, are excluded. The comparison is by totals; it does not assign payments to individual bookings.</p>
     {error ? <p role="alert" className="text-red-300">{error}</p> : null}
-    {stale ? <p role="status" className="text-amber-300">Some months need updating. Saved results remain available; Update results checks only missing or changed months.</p> : null}
+    {stale ? <p role="status" className="text-amber-300">Missing or changed months will be refreshed automatically overnight. Previously saved checks are retained.</p> : null}
     {totals ? <>
       <section className="grid gap-4 sm:grid-cols-3">
         {[
@@ -79,7 +79,7 @@ export default function YearlyUnsettled({ years, initialYear }: {
         ].map(([label, value]) => <div key={label} className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-4"><p className="text-xs uppercase tracking-wide text-zinc-400">{label}</p><p className="mt-2 text-2xl font-semibold">{value}</p></div>)}
       </section>
       <p className="text-sm text-zinc-400">Acuity cost is the sum of the bookings below. {totals.creditCount} separate PayNow credits are included, each counted once. {totals.acuityCostCents !== null ? `Difference (Acuity less PayNow): ${money(totals.acuityCostCents - totals.payNowCents)}.` : ''}</p>
-      {unchecked ? <p role="alert" className="text-amber-300">{unchecked} booking(s) could not be fully checked and are excluded. Resolve these in monthly reconciliation before treating this comparison as final.</p> : null}
+      {unchecked ? <p role="alert" className="text-amber-300">{unchecked} booking(s) could not be fully checked and are excluded. The nightly check retries these; the comparison remains provisional until they are resolved.</p> : null}
       {totals.missingWindows ? <p role="alert" className="text-amber-300">{totals.missingWindows} booking(s) have missing or invalid dates; their payment windows could not be included.</p> : null}
       <ReconciliationTable rows={rows} title={`${year} unsettled Acuity bookings`} emptyMessage="No unsettled bookings in this year." />
       <section className="overflow-hidden rounded-xl border border-zinc-800">

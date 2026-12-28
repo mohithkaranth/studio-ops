@@ -5,7 +5,8 @@ import ReconciliationTable from "../../ReconciliationTable";
 import { getReconciliationPeriods } from "@/lib/reconciliation-period-data";
 import { availablePeriod, defaultPeriod, periodLabel } from "@/lib/reconciliation-period";
 import { reconciliationStatuses, displayReconciliationStatus } from "@/lib/reconciliation-status";
-import { reconcileStripeBookings, type ReconciliationRow } from "@/lib/stripe/reconciliation";
+import type { ReconciliationRow } from "@/lib/stripe/reconciliation";
+import { loadReconciliationMonth } from "@/lib/reconciliation-cache";
 import { getUnsettledTotals } from "@/lib/unsettled-totals-data";
 import { getBankHistory } from "@/lib/bank-reconciliation-history";
 import Link from "next/link";
@@ -42,7 +43,7 @@ export default async function ReconciliationStatusPage({ params, searchParams }:
   if (!validPeriod) error = "Choose an available booking period from January 2026 onward.";
   else {
     try {
-      const allRows = await reconcileStripeBookings(year, month);
+      const { rows: allRows } = await loadReconciliationMonth(year, month);
       rows = allRows.filter(row => displayReconciliationStatus(row) === selected.label);
       if (status === "no-settlement") {
         try {

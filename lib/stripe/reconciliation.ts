@@ -46,7 +46,9 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-export async function reconcileStripeBookings(year: number, month: number): Promise<ReconciliationRow[]> {
+export type AutomaticAllocation = { transactionKey: string; appointmentId: string; cents: number };
+
+export async function reconcileStripeBookings(year: number, month: number, onAllocationSaved?: (allocation: AutomaticAllocation) => void): Promise<ReconciliationRow[]> {
   const range = monthRange(year, month);
   const stripeKey = process.env.STRIPE_SECRET_KEY?.trim();
   const acuityUser = process.env.ACUITY_USER_ID?.trim();
@@ -241,8 +243,10 @@ export async function reconcileStripeBookings(year: number, month: number): Prom
         row.bankMatch = matches.get(row.appointmentId)!;
         if (row.bankMatch.confirmedCents !== null) {
           for (const candidate of row.bankMatch.candidates.filter(item => item.reason === "Booking reference" && !item.shared)) {
-            await saveBankAllocation({ transactionId: candidate.transactionId, appointmentId: row.appointmentId,
+            const inserted = await saveBankAllocation({ transactionId: candidate.transactionId, appointmentId: row.appointmentId,
               cents: candidate.cents, method: "booking_reference" });
+            const transactionKey = transactions.find(item => item.id === candidate.transactionId)?.transaction_key;
+            if (inserted && transactionKey) onAllocationSaved?.({ transactionKey, appointmentId: row.appointmentId, cents: candidate.cents });
           }
         }
         // Only persisted evidence counts as confirmed. A cross-month ownership conflict,

@@ -1,0 +1,56 @@
+{
+  "crons": [
+    {
+      "path": "/api/cron/reconciliation/0",
+      "schedule": "0 16 * * *"
+    },
+    {
+      "path": "/api/cron/reconciliation/1",
+      "schedule": "20 16 * * *"
+    },
+    {
+      "path": "/api/cron/reconciliation/2",
+      "schedule": "40 16 * * *"
+    },
+    {
+      "path": "/api/cron/reconciliation/3",
+      "schedule": "0 17 * * *"
+    },
+    {
+      "path": "/api/cron/reconciliation/4",
+      "schedule": "20 17 * * *"
+    },
+    {
+      "path": "/api/cron/reconciliation/5",
+      "schedule": "40 17 * * *"
+    },
+    {
+      "path": "/api/cron/reconciliation/6",
+      "schedule": "0 18 * * *"
+    },
+    {
+      "path": "/api/cron/reconciliation/7",
+      "schedule": "20 18 * * *"
+    },
+    {
+      "path": "/api/cron/reconciliation/8",
+      "schedule": "40 18 * * *"
+    },
+    {
+      "path": "/api/cron/reconciliation/9",
+      "schedule": "0 19 * * *"
+    },
+    {
+      "path": "/api/cron/reconciliation/10",
+      "schedule": "20 19 * * *"
+    },
+    {
+      "path": "/api/cron/reconciliation/11",
+      "schedule": "40 19 * * *"
+    },
+    {
+      "path": "/api/cron/reconciliation/history",
+      "schedule": "0 20 * * *"
+    }
+  ]
+}
