@@ -45,6 +45,7 @@ export const studioTools = [
     client: nullableString, startDate: nullableString, endDateExclusive: nullableString, allMatches:{type:'boolean',description:'True when the user says all/all of them or asks to inspect all matching records. Different customer emails remain visible on individual booking rows.'},
   }),
   tool('get_booking_details', 'Check one booking’s current Acuity price, priceSold, amountPaid, paid flag, certificate and add-ons directly from Acuity. Use to verify saved prices. Invoice extras are not included unless returned by Acuity.', { appointmentId: { type: 'string' } }),
+  tool('get_booking_payment_counts', 'Return a finished monthly count table for bookings linked to PayNow and/or Stripe using ALL saved reconciliation rows, not a capped sample. Use for monthly counts, totals by payment method, or PayNow versus Stripe booking breakdowns across any requested months, including follow-ups. Month means Singapore session month, not payment receipt date. Counts distinct bookings with positive Stripe evidence or PayNow matched/confirmed under studio rules; not raw processor transactions or bank payouts. Both methods can count the same booking. Null fromMonth means January 2026, null toMonth means the current month. Resolve dates from context. Missing snapshots are unavailable; stale snapshots show saved counts with coverage noted. Does not run reconciliation or expose individual customer records.', {fromMonth:nullableString,toMonth:nullableString,paymentMethod:{type:'string',enum:['both','paynow','stripe']}}),
   tool('get_reconciliation_results', 'Read saved reconciliation for the requested month or year, including unsettled bookings, Stripe evidence and PayNow candidates. Never starts payment checks. Freshness and unchecked counts apply only to that period. Unaccounted PayNow totals are pooled for the selected period, not assigned to an individual client.', {
     year: { type: 'integer', minimum: 2026 }, client: nullableString, month: {type:['integer','null'],minimum:1,maximum:12},
   }),
@@ -215,6 +216,59 @@ export async function runStudioTool(name: string, args: Args): Promise<ToolResul
     const record = await response.json();
     const fields = ['id','firstName','lastName','email','datetime','dateCreated','type','calendar','price','priceSold','paid','amountPaid','certificate','addonIDs'];
     return {data:Object.fromEntries(fields.filter(field=>field in record).map(field=>[field,record[field]])),sources:[{label:`Acuity booking ${id}`,href:`/acuity/appointments/${id}`}]};
+  }
+  if (name === 'get_booking_payment_counts') {
+    const currentParts = new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Singapore',year:'numeric',month:'2-digit'}).formatToParts(new Date());
+    const currentMonth = currentParts.find(part=>part.type==='year')!.value+'-'+currentParts.find(part=>part.type==='month')!.value;
+    const fromMonth = args.fromMonth === null ? '2026-01' : args.fromMonth;
+    const toMonth = args.toMonth === null ? currentMonth : args.toMonth;
+    const method = args.paymentMethod;
+    if (typeof fromMonth !== 'string' || typeof toMonth !== 'string' ||
+      !/^\d{4}-(0[1-9]|1[0-2])$/.test(fromMonth) || !/^\d{4}-(0[1-9]|1[0-2])$/.test(toMonth) ||
+      fromMonth < '2026-01' || fromMonth > toMonth || toMonth > currentMonth)
+      throw new StudioToolInputError('Choose valid reconciliation months from January 2026 through the current month.');
+    if (method !== 'both' && method !== 'paynow' && method !== 'stripe') throw new StudioToolInputError('Choose PayNow, Stripe or both.');
+    const [firstYear,firstMonth]=fromMonth.split('-').map(Number);
+    const [lastYear,lastMonth]=toMonth.split('-').map(Number);
+    const monthCount=(lastYear-firstYear)*12+lastMonth-firstMonth+1;
+    if(monthCount>100) throw new StudioToolInputError('Choose a range of at most 100 months.');
+    const table:ReportTable={columns:[{key:'month',label:'Month',format:'text'}],rows:[]};
+    if(method!=='stripe') table.columns.push({key:'paynow',label:'PayNow',format:'number'});
+    if(method!=='paynow') table.columns.push({key:'stripe',label:'Stripe',format:'number'});
+    const missing:string[]=[], stale:string[]=[], unchecked:string[]=[];
+    const sources:EvidenceLink[]=[];
+    for(let offset=0;offset<monthCount;offset++) {
+      const cursor=new Date(Date.UTC(firstYear,firstMonth-1+offset,1));
+      const year=cursor.getUTCFullYear(), month=cursor.getUTCMonth()+1;
+      const label=cursor.toISOString().slice(0,7);
+      // Use the entire saved month, without fetching individual evidence or pooled unsettled totals.
+      const state=await getSavedReconciliationScope(year,month,false);
+      const counts:Record<string,string|number|null>={month:label};
+      const available=state.checkedAt!==null;
+      const paynow=new Set<string>(),stripe=new Set<string>();
+      if(available) {
+        for(const row of state.allRows) {
+          if(row.bankMatch.bankStatus==='Review'||row.bankMatch.bankStatus==='Confirmed') paynow.add(row.appointmentId);
+          if((row.stripeCents??0)>0||row.stripePayments?.some(payment=>payment.cents>0)) stripe.add(row.appointmentId);
+        }
+        if(state.stale) stale.push(label);
+        if(state.unchecked>0) unchecked.push(label);
+        sources.push({label:'Saved reconciliation · '+label,href:'/reconciliation?year='+year+'&month='+month});
+      } else {
+        missing.push(label);
+      }
+      if(method!=='stripe') counts.paynow=available?paynow.size:null;
+      if(method!=='paynow') counts.stripe=available?stripe.size:null;
+      table.rows.push(counts);
+    }
+    const notes=[
+      'Booking-linked counts by Singapore session month. Each booking is counted once per payment method, not once per transaction.',
+      ...(method==='both'?['A booking with both methods can appear in both counts.']:[]),
+      ...(stale.length?['Saved counts not yet refreshed: '+stale.join(', ')+'.']:[]),
+      ...(missing.length?['No saved results: '+missing.join(', ')+'.']:[]),
+      ...(unchecked.length?['Some payment checks were incomplete: '+unchecked.join(', ')+'. Counts reflect recorded evidence.']:[]),
+    ];
+    return {data:{report:{answer:notes.join(' '),table}},sources};
   }
   if (name === 'get_reconciliation_results') {
     const year = Number(args.year);
