@@ -1,10 +1,11 @@
 import {NextResponse,type NextRequest} from 'next/server';
 import {randomBytes} from 'node:crypto';
+import {isReconciliationCronAuthorized} from '@/lib/reconciliation-cron-auth';
 import {LOGIN_CSRF_COOKIE,LOGIN_CSRF_SECONDS,loginCsrfCookie,newLoginCsrf} from '@/lib/studio-csrf';
 import {getStudioSession,sessionToken} from '@/lib/studio-auth';
 export async function proxy(request:NextRequest) {
   const path=request.nextUrl.pathname;
-  const publicPath=path==='/login'||path==='/api/auth/login'||path==='/api/auth/logout'||path==='/favicon.ico';
+  const publicPath=path==='/login'||path==='/api/auth/login'||path==='/api/auth/logout'||path==='/favicon.ico'||(/^\/api\/cron\/reconciliation\/(?:[0-9]|1[01]|history)$/.test(path)&&request.method==='GET'&&isReconciliationCronAuthorized(request.headers));
   const nonce=randomBytes(16).toString('base64');
   const dev=process.env.NODE_ENV==='development';
   const policy=[

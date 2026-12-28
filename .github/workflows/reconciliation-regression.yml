@@ -1,0 +1,28 @@
+name: Reconciliation regression
+on:
+  pull_request:
+    paths:
+      - 'lib/**'
+      - 'app/api/studio-chat/**'
+      - 'app/api/cron/**'
+      - 'app/reconciliation/**'
+      - 'proxy.ts'
+      - 'vercel.json'
+      - 'tests/reconciliation-refresh.test.mjs'
+      - '.github/workflows/reconciliation-regression.yml'
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: node --test tests/reconciliation-refresh.test.mjs tests/unsettled-totals.test.mjs tests/stripe-payment-lookup.test.mjs tests/studio-chat-data.test.mjs
+      - run: npx tsc --noEmit
